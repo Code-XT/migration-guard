@@ -1,0 +1,7 @@
+/migration-guard
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+.env
