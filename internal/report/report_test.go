@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/migration-guard/migration-guard/internal/analyzer"
+	"github.com/migration-guard/migration-guard/internal/simulator"
 )
 
 func sample(t *testing.T) *analyzer.Report {
@@ -70,5 +71,26 @@ func TestTruncate(t *testing.T) {
 	}
 	if got := Truncate("abcdefghij", 5); got != "abcd…" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestRenderSimulation(t *testing.T) {
+	r := &simulator.Result{
+		File: "m.sql", Target: "docker:postgres:16-alpine", ServerVersion: "16.4", Rows: 1000, Workers: 4,
+		Statements:     []simulator.StatementTiming{{Index: 1, Line: 1, SQL: "ALTER TABLE t ALTER c TYPE bigint", DurationMs: 1234.5, Static: analyzer.SeverityCritical}},
+		Baseline:       simulator.LatencyStats{Ops: 100, P50: 0.4, P95: 1.2, P99: 2, Max: 3},
+		During:         simulator.LatencyStats{Ops: 10, P50: 900, P95: 1200, P99: 1300, Max: 1300},
+		MigrationLocks: []simulator.HeldLock{{Relation: "public.t", Mode: analyzer.LockAccessExclusive, Granted: true}},
+		LockWaits:      []simulator.LockWait{{Query: "UPDATE t SET c = c WHERE id = $1", WaitMs: 1200, BlockedByMigration: true}},
+		BlockedQueries: 1, MaxBlocked: 1, LongestWaitMs: 1200,
+		Verdict: analyzer.SeverityCritical, Reasons: []string{"1 application queries blocked"},
+	}
+	var buf bytes.Buffer
+	NewTerminal(&buf, false).RenderSimulation(&buf, r)
+	out := buf.String()
+	for _, want := range []string{"m.sql", "1.23 s", "ACCESS EXCLUSIVE on public.t", "blocked by migration", "CRITICAL", "0.40 ms", "1.20 s"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("simulation output missing %q:\n%s", want, out)
+		}
 	}
 }
