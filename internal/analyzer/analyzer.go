@@ -35,6 +35,9 @@ type state struct {
 	lockTimeout    bool
 	lockTimeoutHit bool
 	txHeavyLocks   []string // tables ACCESS EXCLUSIVE-locked in the current tx
+	// NOT NULL proofs: CHECK (col IS NOT NULL) constraints seen in this file.
+	pendingNotNull   map[string]string // constraint name -> "table.col" (NOT VALID)
+	validatedNotNull map[string]bool   // "table.col" with a validated proof
 }
 
 // Analyze parses and analyses a migration.
@@ -46,7 +49,8 @@ func Analyze(file, sql string, opts Options) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
-	st := &state{opts: opts, catalog: opts.Catalog.Clone(), newTables: map[string]bool{}}
+	st := &state{opts: opts, catalog: opts.Catalog.Clone(), newTables: map[string]bool{},
+		pendingNotNull: map[string]string{}, validatedNotNull: map[string]bool{}}
 	rep := &Report{File: file, PGVersion: opts.PGVersion}
 	for i, raw := range stmts {
 		sr := st.analyzeStatement(raw)

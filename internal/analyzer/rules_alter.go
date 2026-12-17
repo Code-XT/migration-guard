@@ -25,7 +25,16 @@ func (st *state) ruleAlterTable(c *stmtCtx, at *pg.AlterTableStmt) {
 			if cd := cmd.Def.GetColumnDef(); cd != nil {
 				st.ruleAddColumn(c, table, cd)
 			}
+		case pg.AlterTableType_AT_ValidateConstraint:
+			if key, ok := st.pendingNotNull[cmd.Name]; ok {
+				st.validatedNotNull[key] = true
+			}
 		case pg.AlterTableType_AT_SetNotNull:
+			if st.opts.PGVersion >= 12 && st.validatedNotNull[normTable(table)+"."+cmd.Name] {
+				// PG12+ uses the validated CHECK (col IS NOT NULL) as proof and
+				// skips the full-table scan: metadata-only.
+				continue
+			}
 			c.add(Finding{
 				Rule: "set-not-null", Severity: SeverityCritical, Table: table, LockMode: LockAccessExclusive, Impact: ImpactTableScan,
 				Message: fmt.Sprintf("SET NOT NULL on %s.%s scans the whole table to verify no NULLs exist while holding an ACCESS EXCLUSIVE lock.",
@@ -215,6 +224,14 @@ func (st *state) ruleAddConstraint(c *stmtCtx, table string, con *pg.Constraint)
 			Suggestion: "ADD CONSTRAINT ... NOT VALID, then VALIDATE CONSTRAINT in a separate statement (SHARE UPDATE EXCLUSIVE; reads and writes continue).",
 		})
 	case pg.ConstrType_CONSTR_CHECK:
+		if col := notNullCheckColumn(con.RawExpr); col != "" {
+			key := normTable(table) + "." + col
+			if con.SkipValidation {
+				st.pendingNotNull[con.Conname] = key
+			} else {
+				st.validatedNotNull[key] = true
+			}
+		}
 		if con.SkipValidation {
 			return
 		}
@@ -403,4 +420,31 @@ func exprVolatility(n *pg.Node) (volatility, string) {
 		return true
 	})
 	return result, culprit
+}
+
+// notNullCheckColumn returns col for a "col IS NOT NULL" expression.
+func notNullCheckColumn(n *pg.Node) string {
+	nt := n.GetNullTest()
+	if nt == nil || nt.Nulltesttype != pg.NullTestType_IS_NOT_NULL {
+		return ""
+	}
+	cr := nt.Arg.GetColumnRef()
+	if cr == nil || len(cr.Fields) == 0 {
+		return ""
+	}
+	if s := cr.Fields[len(cr.Fields)-1].GetString_(); s != nil {
+		return s.Sval
+	}
+	return ""
+}
+
+// DefaultIsMetadataOnly reports whether ADD COLUMN ... DEFAULT expr avoids a
+// table rewrite on the given PostgreSQL version (PG11+ and a non-volatile
+// expression).
+func DefaultIsMetadataOnly(expr *pg.Node, pgVersion int) bool {
+	if pgVersion < 11 {
+		return false
+	}
+	v, _ := exprVolatility(expr)
+	return v == volImmutable
 }

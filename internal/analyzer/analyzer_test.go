@@ -340,3 +340,25 @@ func TestDeparseExpr(t *testing.T) {
 		t.Error("QuoteIdent")
 	}
 }
+
+func TestSetNotNullWithValidatedCheck(t *testing.T) {
+	sql := `ALTER TABLE users ADD CONSTRAINT users_name_not_null CHECK (name IS NOT NULL) NOT VALID;
+ALTER TABLE users VALIDATE CONSTRAINT users_name_not_null;
+ALTER TABLE users ALTER COLUMN name SET NOT NULL;
+ALTER TABLE users DROP CONSTRAINT users_name_not_null;`
+	rep := analyze(t, sql)
+	if rep.Severity != SeveritySafe {
+		t.Fatalf("validated NOT NULL proof should make SET NOT NULL safe: %+v", rep.Findings())
+	}
+	// Without VALIDATE the proof does not count.
+	rep = analyze(t, "ALTER TABLE users ADD CONSTRAINT c CHECK (name IS NOT NULL) NOT VALID;\nALTER TABLE users ALTER COLUMN name SET NOT NULL;")
+	if !rep.HasRule("set-not-null") {
+		t.Fatalf("unvalidated CHECK must not suppress set-not-null")
+	}
+	// PG11 cannot use the proof.
+	cat, _ := CatalogFromSQL(testSchema)
+	rep, _ = Analyze("x.sql", sql, Options{Catalog: cat, PGVersion: 11, SkipLockTimeoutRule: true})
+	if !rep.HasRule("set-not-null") {
+		t.Fatalf("PG11 must still flag set-not-null")
+	}
+}
