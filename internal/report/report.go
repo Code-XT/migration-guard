@@ -105,7 +105,11 @@ func (t *Terminal) Render(w io.Writer, reports []*analyzer.Report) {
 			}
 			return base
 		})
-		fmt.Fprintln(w, tbl.Render())
+		if len(rows) == 0 {
+			fmt.Fprintln(w, dim.Render("  no lock-taking statements (use --verbose to list all)"))
+		} else {
+			fmt.Fprintln(w, tbl.Render())
+		}
 
 		for _, s := range rep.Statements {
 			for _, f := range s.Findings {

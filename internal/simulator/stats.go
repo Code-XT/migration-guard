@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"sync"
@@ -32,12 +33,49 @@ type sample struct {
 type recorder struct {
 	mu      sync.Mutex
 	samples []sample
+	errs    map[string]int // distinct error messages -> count
 }
 
 func (r *recorder) add(s sample) {
 	r.mu.Lock()
 	r.samples = append(r.samples, s)
 	r.mu.Unlock()
+}
+
+func (r *recorder) addErr(op string, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.errs == nil {
+		r.errs = map[string]int{}
+	}
+	if len(r.errs) < 20 {
+		r.errs[op+": "+err.Error()]++
+	} else if _, ok := r.errs[op+": "+err.Error()]; ok {
+		r.errs[op+": "+err.Error()]++
+	}
+}
+
+// errorSummary returns "count× message" lines, most frequent first.
+func (r *recorder) errorSummary() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	type kv struct {
+		msg string
+		n   int
+	}
+	var all []kv
+	for m, n := range r.errs {
+		all = append(all, kv{m, n})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].n > all[j].n || (all[i].n == all[j].n && all[i].msg < all[j].msg) })
+	var out []string
+	for i, e := range all {
+		if i == 5 {
+			break
+		}
+		out = append(out, fmt.Sprintf("%d× %s", e.n, e.msg))
+	}
+	return out
 }
 
 func (r *recorder) snapshot() []sample {

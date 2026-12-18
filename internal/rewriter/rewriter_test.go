@@ -128,7 +128,7 @@ func TestSafeMigrationUnchanged(t *testing.T) {
 		t.Fatalf("safe migration must be returned verbatim, got:\n%s", res.SQL)
 	}
 	res = rewrite(t, "ALTER TABLE users ADD COLUMN bio text;")
-	if !strings.HasPrefix(strings.SplitN(res.SQL, "\n", 2)[1], "SET lock_timeout = '5s';") {
+	if !strings.HasPrefix(strings.SplitN(res.SQL, "\n", 2)[1], "SET lock_timeout = '500ms';") {
 		t.Fatalf("missing lock_timeout should be prepended:\n%s", res.SQL)
 	}
 }

@@ -63,7 +63,7 @@ func TestSeedUnknownNotNullType(t *testing.T) {
 func TestBuildWorkload(t *testing.T) {
 	cat, _ := analyzer.CatalogFromSQL(schema)
 	w := buildWorkload(cat.Table("orders"), 100)
-	if w.selectSQL != "SELECT * FROM orders WHERE id = $1" {
+	if w.selectSQL != "SELECT id, user_id, amount, created_at FROM orders WHERE id = $1" {
 		t.Errorf("select = %s", w.selectSQL)
 	}
 	if w.updateSQL != "UPDATE orders SET user_id = user_id WHERE id = $1" {

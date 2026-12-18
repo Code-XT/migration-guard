@@ -62,13 +62,13 @@ WHERE a.datname = current_database()
   AND a.wait_event_type = 'Lock'`
 
 const heldSQL = `
-SELECT coalesce(n.nspname || '.' || c.relname, l.relation::text), l.mode, l.granted
+SELECT n.nspname || '.' || c.relname, l.mode, l.granted
 FROM pg_locks l
-LEFT JOIN pg_class c ON c.oid = l.relation
-LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class c ON c.oid = l.relation  -- relations created by an uncommitted rewrite are invisible: skip them
+JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE l.pid = $1 AND l.locktype = 'relation'
-  AND coalesce(n.nspname, '') NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
-  AND coalesce(c.relkind, 'r') IN ('r', 'p', 'm')`
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+  AND c.relkind IN ('r', 'p', 'm')`
 
 func newMonitor(conn *pgx.Conn, migrationPID int32, interval time.Duration) *monitor {
 	return &monitor{conn: conn, migrationPID: migrationPID, interval: interval,

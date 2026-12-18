@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/migration-guard/migration-guard/internal/analyzer"
 	pg "github.com/pganalyze/pg_query_go/v5"
@@ -51,6 +52,13 @@ type Config struct {
 	// behind the migration" outage.
 	BlockerTx time.Duration
 
+	// LockRetries is how many times a statement that fails with
+	// lock_not_available (lock_timeout, SQLSTATE 55P03) is retried outside a
+	// transaction block, as a well-behaved migration runner would.
+	LockRetries int
+	// NoLockRetry disables retries entirely.
+	NoLockRetry bool
+
 	// Thresholds for the verdict.
 	WarnWait     time.Duration
 	CriticalWait time.Duration
@@ -84,6 +92,9 @@ func (c *Config) defaults() {
 	if c.Timeout <= 0 {
 		c.Timeout = 10 * time.Minute
 	}
+	if c.LockRetries <= 0 && !c.NoLockRetry {
+		c.LockRetries = 10
+	}
 	if c.WarnWait <= 0 {
 		c.WarnWait = 100 * time.Millisecond
 	}
@@ -106,6 +117,7 @@ type StatementTiming struct {
 	DurationMs float64           `json:"duration_ms"`
 	Error      string            `json:"error,omitempty"`
 	Static     analyzer.Severity `json:"static_severity"`
+	Attempts   int               `json:"attempts"`
 }
 
 // Result is the outcome of a simulation.
@@ -134,6 +146,7 @@ type Result struct {
 	MonitorPolls   int                     `json:"monitor_polls"`
 	MonitorErrors  int                     `json:"monitor_errors,omitempty"`
 	BlockerTxMs    float64                 `json:"blocker_tx_ms,omitempty"`
+	ErrorSamples   []string                `json:"error_samples,omitempty"`
 }
 
 // Run executes a full simulation.
@@ -302,7 +315,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	logf("running migration %s (%d statements)", cfg.MigrationFile, len(migStmts))
 	migStart := time.Now()
 	migCtx, cancelMig := context.WithTimeout(ctx, cfg.Timeout)
-	res.Statements, res.MigrationError = runMigration(migCtx, migConn, migStmts, static)
+	res.Statements, res.MigrationError = runMigration(migCtx, migConn, migStmts, static, cfg.LockRetries)
 	cancelMig()
 	migEnd := time.Now()
 	res.MigrationMs = ms(migEnd.Sub(migStart))
@@ -348,6 +361,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	}
 	res.LockWaits, res.MigrationLocks, res.MaxBlocked = mon.results()
 	res.MonitorPolls, res.MonitorErrors = mon.polls, mon.pollErrs
+	res.ErrorSamples = rec.errorSummary()
 	for _, w := range res.LockWaits {
 		if w.IsMigration {
 			continue
@@ -361,7 +375,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	return res, nil
 }
 
-func runMigration(ctx context.Context, conn *pgx.Conn, stmts []analyzer.RawStatement, static *analyzer.Report) ([]StatementTiming, string) {
+func runMigration(ctx context.Context, conn *pgx.Conn, stmts []analyzer.RawStatement, static *analyzer.Report, lockRetries int) ([]StatementTiming, string) {
 	var out []StatementTiming
 	inTx := false
 	for i, s := range stmts {
@@ -378,7 +392,17 @@ func runMigration(ctx context.Context, conn *pgx.Conn, stmts []analyzer.RawState
 			}
 		}
 		start := time.Now()
-		_, err := conn.Exec(ctx, s.SQL)
+		var err error
+		for attempt := 1; ; attempt++ {
+			st.Attempts = attempt
+			_, err = conn.Exec(ctx, s.SQL)
+			// Retry lock timeouts in autocommit mode only: inside a
+			// transaction block the whole transaction is already aborted.
+			if err == nil || inTx || !isLockTimeout(err) || attempt > lockRetries {
+				break
+			}
+			sleepCtx(ctx, time.Duration(attempt)*100*time.Millisecond)
+		}
 		st.DurationMs = ms(time.Since(start))
 		if err != nil {
 			st.Error = err.Error()
@@ -391,6 +415,12 @@ func runMigration(ctx context.Context, conn *pgx.Conn, stmts []analyzer.RawState
 		out = append(out, st)
 	}
 	return out, ""
+}
+
+// isLockTimeout reports SQLSTATE 55P03 (lock_not_available).
+func isLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 // runBlocker holds ACCESS SHARE on table inside an open transaction for d.

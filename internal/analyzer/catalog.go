@@ -285,3 +285,16 @@ func (c *Catalog) SortedTableNames() []string {
 	sort.Strings(names)
 	return names
 }
+
+// ApplySQL applies every statement of a migration to the catalog, so that a
+// sequence of migrations can be analysed in order.
+func (c *Catalog) ApplySQL(sql string) error {
+	stmts, err := Parse(sql)
+	if err != nil {
+		return err
+	}
+	for _, s := range stmts {
+		c.Apply(s.Node)
+	}
+	return nil
+}

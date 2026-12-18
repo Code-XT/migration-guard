@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,7 +35,7 @@ func buildWorkload(t *analyzer.Table, rows int) tableWorkload {
 	if pk != nil {
 		qpk := analyzer.QuoteIdent(pk.Name)
 		w.keyed = true
-		w.selectSQL = fmt.Sprintf("SELECT * FROM %s WHERE %s = $1", qt, qpk)
+		w.selectSQL = fmt.Sprintf("SELECT %s FROM %s WHERE %s = $1", columnList(t), qt, qpk)
 		// A self-assignment still creates a new row version and takes the row
 		// lock + ROW EXCLUSIVE table lock, exactly like an application UPDATE.
 		target := qpk
@@ -46,12 +47,24 @@ func buildWorkload(t *analyzer.Table, rows int) tableWorkload {
 		}
 		w.updateSQL = fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s = $1", qt, target, target, qpk)
 	} else {
-		w.selectSQL = fmt.Sprintf("SELECT * FROM %s LIMIT 10", qt)
+		w.selectSQL = fmt.Sprintf("SELECT %s FROM %s LIMIT 10", columnList(t), qt)
 	}
 	if q, err := insertSQL(t, "(SELECT $1::bigint AS g) AS s", rows); err == nil {
 		w.insertSQL = q
 	}
 	return w
+}
+
+// columnList names columns explicitly, as ORMs do: "SELECT *" combined with
+// prepared statements would fail with "cached plan must not change result
+// type" on every unrelated ADD COLUMN, which is an artefact of the workload,
+// not of the migration.
+func columnList(t *analyzer.Table) string {
+	cols := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		cols[i] = analyzer.QuoteIdent(c.Name)
+	}
+	return strings.Join(cols, ", ")
 }
 
 func isIntType(base string) bool {
@@ -109,6 +122,7 @@ func (l *loadGenerator) worker(ctx context.Context, i int) {
 		}
 		l.rec.add(sample{op: op, start: start, latency: time.Since(start), err: err != nil})
 		if err != nil {
+			l.rec.addErr(op, err)
 			// Back off a little so a failing workload does not spin.
 			select {
 			case <-ctx.Done():

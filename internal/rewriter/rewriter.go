@@ -18,7 +18,7 @@ type Options struct {
 	PGVersion   int
 	Catalog     *analyzer.Catalog
 	BatchSize   int    // rows per backfill batch (default 5000)
-	LockTimeout string // lock_timeout to set at the top (default "5s")
+	LockTimeout string // lock_timeout to set at the top (default "500ms")
 	// LLM, if set, is asked to rewrite statements the rule engine leaves
 	// unresolved. Its output is accepted only if the analyzer finds no
 	// CRITICAL issue in it.
@@ -72,7 +72,7 @@ func Rewrite(ctx context.Context, file, sql string, opts Options) (*Result, erro
 		opts.BatchSize = 5000
 	}
 	if opts.LockTimeout == "" {
-		opts.LockTimeout = "5s"
+		opts.LockTimeout = "500ms"
 	}
 	aopts := analyzer.Options{PGVersion: opts.PGVersion, Catalog: opts.Catalog}
 	orig, err := analyzer.Analyze(file, sql, aopts)

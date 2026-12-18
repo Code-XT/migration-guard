@@ -32,6 +32,9 @@ func (t *Terminal) RenderSimulation(w io.Writer, r *simulator.Result) {
 	var sevs []analyzer.Severity
 	for _, s := range r.Statements {
 		result := "ok"
+		if s.Attempts > 1 {
+			result = fmt.Sprintf("ok after %d attempts", s.Attempts)
+		}
 		if s.Error != "" {
 			result = "ERROR: " + Truncate(s.Error, 40)
 		}
@@ -72,7 +75,7 @@ func (t *Terminal) RenderSimulation(w io.Writer, r *simulator.Result) {
 	for _, h := range r.MigrationLocks {
 		state := ""
 		if !h.Granted {
-			state = dim.Render(" (waited, never granted)")
+			state = dim.Render(" (sampled while waiting; held too briefly to observe)")
 		}
 		fmt.Fprintf(w, "  migration held %s on %s%s %s\n", bold.Render(h.Mode.String()), h.Relation, state,
 			dim.Render("→ blocks "+analyzer.BlocksSummary(h.Mode)))
@@ -94,6 +97,14 @@ func (t *Terminal) RenderSimulation(w io.Writer, r *simulator.Result) {
 		}
 		fmt.Fprintf(w, "    %s %-9s %s%s\n", dim.Render(fmt.Sprintf("%9s", fmtMs(lw.WaitMs))), who, Truncate(lw.Query, 70), dim.Render(by))
 		shown++
+	}
+
+	if len(r.ErrorSamples) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, bold.Render("Application errors"))
+		for _, e := range r.ErrorSamples {
+			fmt.Fprintf(w, "  %s\n", Truncate(e, 140))
+		}
 	}
 
 	fmt.Fprintf(w, "\n  %s\n", t.sevStyle(r.Verdict).Render(fmt.Sprintf("%s  simulation verdict: %s", verdict(r.Verdict), r.Verdict)))
