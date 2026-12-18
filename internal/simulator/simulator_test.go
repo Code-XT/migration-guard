@@ -251,3 +251,16 @@ func TestIntegration(t *testing.T) {
 		}
 	})
 }
+
+func TestLockRetryDefaults(t *testing.T) {
+	c := Config{}
+	c.defaults()
+	if c.LockRetries != 10 {
+		t.Errorf("default retries = %d", c.LockRetries)
+	}
+	c = Config{NoLockRetry: true}
+	c.defaults()
+	if c.LockRetries != 0 {
+		t.Errorf("NoLockRetry should keep 0 retries, got %d", c.LockRetries)
+	}
+}

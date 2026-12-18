@@ -1,0 +1,78 @@
+name: migration-guard
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit + integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      # Enables the simulator / rewriter / CLI integration tests.
+      MG_TEST_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Lint
+        run: make lint
+      - name: Test (race detector, PostgreSQL integration tests included)
+        run: go test -race -count=1 ./...
+      - name: Build
+        run: make build
+      - name: Run the binary against the examples
+        run: make examples
+      - name: Simulate an example against the service container (200k rows)
+        run: |
+          ./bin/migration-guard simulate examples/01_blocking_index.sql \
+            --schema examples/schema.sql --dsn "$MG_TEST_DSN" --rows 200000 --fail-on never
+
+  # Gate pull requests on the migrations they change. Copy this job into any
+  # repository (adjust MIGRATIONS_PATH / SCHEMA) to use MigrationGuard as a CI check.
+  analyze-migrations:
+    name: Analyze changed migrations
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      # examples/ is intentionally unsafe, so this repo gates db/migrations only.
+      MIGRATIONS_PATH: "db/migrations/*.sql"
+      SCHEMA: examples/schema.sql       # optional base schema for type-aware rules
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build migration-guard
+        run: make build
+      - name: Find changed migrations
+        id: changed
+        run: |
+          files=$(git diff --name-only --diff-filter=AM "origin/${GITHUB_BASE_REF}...HEAD" -- "$MIGRATIONS_PATH" | tr '\n' ' ')
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+          echo "Changed migrations: ${files:-none}"
+      - name: Analyze (fails the check on CRITICAL)
+        if: steps.changed.outputs.files != ''
+        env:
+          FILES: ${{ steps.changed.outputs.files }}
+        run: |
+          # shellcheck disable=SC2086
+          ./bin/migration-guard analyze $FILES --schema "$SCHEMA" --format markdown --fail-on never >> "$GITHUB_STEP_SUMMARY"
+          # shellcheck disable=SC2086
+          ./bin/migration-guard analyze $FILES --schema "$SCHEMA"

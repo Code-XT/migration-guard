@@ -58,6 +58,9 @@ touches existing data, but the role needs CREATEDB.`,
 				cfg.SeedSQL = string(b)
 			}
 			cfg.SchemaSQL, cfg.MigrationSQL, cfg.MigrationFile, cfg.PGVersion = string(schema), mig, args[0], g.pgVersion
+			if cfg.LockRetries <= 0 {
+				cfg.NoLockRetry = true // --lock-retries 0 disables retries
+			}
 			stderr := cmd.ErrOrStderr()
 			if !quiet {
 				cfg.Logf = func(format string, a ...any) {
