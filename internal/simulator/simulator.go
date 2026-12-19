@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/migration-guard/migration-guard/internal/analyzer"
 	pg "github.com/pganalyze/pg_query_go/v5"
 )
 

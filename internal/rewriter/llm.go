@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 )
 
 // LLM rewrites a single statement given context. Implementations must return

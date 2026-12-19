@@ -14,7 +14,7 @@ ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=1 go build -trimpath \
-      -ldflags "-s -w -X github.com/migration-guard/migration-guard/internal/cli.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/Code-XT/migration-guard/internal/cli.Version=${VERSION}" \
       -o /out/migration-guard ./cmd/migration-guard
 
 # ---- runtime ----------------------------------------------------------------

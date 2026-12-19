@@ -1,6 +1,6 @@
 BIN      := bin/migration-guard
 VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS  := -s -w -X github.com/migration-guard/migration-guard/internal/cli.Version=$(VERSION)
+LDFLAGS  := -s -w -X github.com/Code-XT/migration-guard/internal/cli.Version=$(VERSION)
 PG_IMAGE ?= postgres:16-alpine
 PG_PORT  ?= 55432
 

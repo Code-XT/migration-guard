@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 )
 
 // rowExpr returns a SQL expression producing a synthetic value for col, in

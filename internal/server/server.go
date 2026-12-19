@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
-	"github.com/migration-guard/migration-guard/internal/report"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/report"
 )
 
 // Config configures the webhook server.

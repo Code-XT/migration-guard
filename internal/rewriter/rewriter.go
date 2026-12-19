@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	pg "github.com/pganalyze/pg_query_go/v5"
 	"google.golang.org/protobuf/proto"
 )

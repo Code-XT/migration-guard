@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
-	"github.com/migration-guard/migration-guard/internal/report"
-	"github.com/migration-guard/migration-guard/internal/rewriter"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/report"
+	"github.com/Code-XT/migration-guard/internal/rewriter"
 	"github.com/spf13/cobra"
 )
 

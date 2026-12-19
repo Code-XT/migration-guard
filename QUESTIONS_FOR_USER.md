@@ -7,9 +7,7 @@ ones marked **(decide)** are worth a look before this ships.
 
 1. **Git identity — resolved.** All commits are authored by `CodeX <rahuljhabokaro123@gmail.com>`
    (set repo-locally; the earlier commits were re-authored before anything was pushed).
-2. **Module path (decide).** `github.com/migration-guard/migration-guard` is a placeholder.
-   Rename with `go mod edit -module <path>` plus a search/replace of the import prefix
-   (also in the Dockerfile/Makefile `-X` ldflags).
+2. **Module path — resolved.** `github.com/Code-XT/migration-guard`.
 3. **Branch — resolved.** Work is on `main` (renamed from `master`). Nothing was pushed.
 4. **No Docker / PostgreSQL on this machine.** The Docker orchestration is exercised by
    unit tests with a fake `docker` CLI, but was **not** run against a real Docker daemon.

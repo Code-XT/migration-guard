@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	"github.com/jackc/pgx/v5"
-	"github.com/migration-guard/migration-guard/internal/analyzer"
 )
 
 // LockWait is one observed episode of a session waiting on a lock.

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
-	"github.com/migration-guard/migration-guard/internal/simulator"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/simulator"
 )
 
 const schema = `

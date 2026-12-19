@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/Code-XT/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/simulator"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
-	"github.com/migration-guard/migration-guard/internal/analyzer"
-	"github.com/migration-guard/migration-guard/internal/simulator"
 )
 
 // RenderSimulation writes a simulation result as terminal tables.

@@ -8,9 +8,9 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
-	"github.com/migration-guard/migration-guard/internal/analyzer"
 )
 
 // JSON writes reports as indented JSON. A single report is written as an

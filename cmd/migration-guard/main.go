@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/migration-guard/migration-guard/internal/cli"
+	"github.com/Code-XT/migration-guard/internal/cli"
 )
 
 func main() {

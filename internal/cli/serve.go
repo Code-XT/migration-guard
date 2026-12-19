@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/migration-guard/migration-guard/internal/server"
+	"github.com/Code-XT/migration-guard/internal/server"
 	"github.com/spf13/cobra"
 )
 

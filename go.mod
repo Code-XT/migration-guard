@@ -1,4 +1,4 @@
-module github.com/migration-guard/migration-guard
+module github.com/Code-XT/migration-guard
 
 go 1.22
 

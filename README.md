@@ -31,7 +31,7 @@ $ migration-guard analyze examples/02_add_column_constraints.sql --schema exampl
 ## Install
 
 ```bash
-go install github.com/migration-guard/migration-guard/cmd/migration-guard@latest   # needs a C compiler (cgo)
+go install github.com/Code-XT/migration-guard/cmd/migration-guard@latest   # needs a C compiler (cgo)
 # or
 make build            # → bin/migration-guard
 docker build -t migration-guard .

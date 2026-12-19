@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/migration-guard/migration-guard/internal/analyzer"
 )
 
 // tableWorkload holds the prepared queries for one table.

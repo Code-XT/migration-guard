@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/migration-guard/migration-guard/internal/report"
-	"github.com/migration-guard/migration-guard/internal/simulator"
+	"github.com/Code-XT/migration-guard/internal/report"
+	"github.com/Code-XT/migration-guard/internal/simulator"
 	"github.com/spf13/cobra"
 )
 

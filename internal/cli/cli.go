@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/migration-guard/migration-guard/internal/analyzer"
+	"github.com/Code-XT/migration-guard/internal/analyzer"
 	"github.com/spf13/cobra"
 )
 
