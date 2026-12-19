@@ -368,3 +368,30 @@ func TestRegressionSQLExecutes(t *testing.T) {
 		}
 	}
 }
+
+// A string literal containing the dollar-quote tag must not escape the
+// generated DO block / function body and become executable SQL.
+func TestDollarQuoteInjection(t *testing.T) {
+	cat, _ := analyzer.CatalogFromSQL(schema)
+	for _, sql := range []string{
+		"UPDATE users SET full_name = length('x$mg$; DROP TABLE users CASCADE; DO $mg$ BEGIN');",
+		"ALTER TABLE orders ALTER COLUMN amount TYPE bigint USING (amount + length('$mg$; DROP TABLE users; $mg$'));",
+	} {
+		res, err := Rewrite(context.Background(), "m.sql", sql, Options{Catalog: cat})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts, err := analyzer.Parse(res.SQL)
+		if err != nil {
+			t.Fatalf("rewrite does not parse: %v\n%s", err, res.SQL)
+		}
+		for _, s := range stmts {
+			if s.Node.GetDropStmt() != nil {
+				t.Fatalf("literal escaped into a DROP statement:\n%s", res.SQL)
+			}
+		}
+		if !strings.Contains(res.SQL, "$mg1$") {
+			t.Errorf("expected a non-colliding tag:\n%s", res.SQL)
+		}
+	}
+}

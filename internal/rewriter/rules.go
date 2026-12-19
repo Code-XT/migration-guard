@@ -507,12 +507,8 @@ func (rw *rewriter) alterType(p *plan, rel *pg.RangeVar, cmd *pg.AlterTableCmd) 
 		"1) add a shadow column  2) keep it in sync with a trigger  3) backfill in batches.")
 	p.add(deparse(rw.alterNode(rel, &pg.AlterTableCmd{Subtype: pg.AlterTableType_AT_AddColumn,
 		Def: &pg.Node{Node: &pg.Node_ColumnDef{ColumnDef: newColDef}}})))
-	p.add(fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $mg$
-BEGIN
-  NEW.%s := %s;
-  RETURN NEW;
-END
-$mg$`, qi(fn), qi(newCol), exprSQL(trig)))
+	p.add(fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS %s`, qi(fn),
+		dollarQuote(fmt.Sprintf("\nBEGIN\n  NEW.%s := %s;\n  RETURN NEW;\nEND\n", qi(newCol), exprSQL(trig)))))
 	p.add(fmt.Sprintf("CREATE TRIGGER %s BEFORE INSERT OR UPDATE OF %s ON %s FOR EACH ROW EXECUTE FUNCTION %s()",
 		qi(fn), qi(col), q(table), qi(fn)), "Dual-write: every new or changed row keeps the shadow column in sync.")
 	rw.backfill(p, rel, fmt.Sprintf("%s = %s", qi(newCol), convSQL), "")
@@ -566,7 +562,7 @@ func (rw *rewriter) pkFor(table string) (pk string, assumed bool, ok bool) {
 // batchLoop wraps a statement (which must constrain the key to
 // [mg_lo, mg_lo + mg_batch)) in a DO block that commits after each batch.
 func (rw *rewriter) batchLoop(table, pk, stmt string) string {
-	return fmt.Sprintf(`DO $mg$
+	return "DO " + dollarQuote(fmt.Sprintf(`
 DECLARE
   mg_lo    bigint;
   mg_max   bigint;
@@ -579,7 +575,19 @@ BEGIN
     mg_lo := mg_lo + mg_batch;
   END LOOP;
 END
-$mg$`, rw.opts.BatchSize, qi(pk), qi(pk), q(table), strings.ReplaceAll(stmt, "\n", "\n    "))
+`, rw.opts.BatchSize, qi(pk), qi(pk), q(table), strings.ReplaceAll(stmt, "\n", "\n    ")))
+}
+
+// dollarQuote wraps body in a dollar-quote whose tag does not occur in it.
+// The body embeds expressions from the user's migration: a fixed tag could
+// be closed by a string literal such as 'x$mg$; DROP TABLE users; ...' and
+// turn quoted text into executable statements.
+func dollarQuote(body string) string {
+	tag := "$mg$"
+	for i := 1; strings.Contains(body, tag); i++ {
+		tag = fmt.Sprintf("$mg%d$", i)
+	}
+	return tag + body + tag
 }
 
 // backfill emits a batched UPDATE ... SET set WHERE extra.
