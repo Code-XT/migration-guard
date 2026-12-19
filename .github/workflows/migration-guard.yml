@@ -25,8 +25,8 @@ jobs:
       # Enables the simulator / rewriter / CLI integration tests.
       MG_TEST_DSN: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Lint
@@ -53,10 +53,10 @@ jobs:
       MIGRATIONS_PATH: "db/migrations/*.sql"
       SCHEMA: examples/schema.sql       # optional base schema for type-aware rules
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build migration-guard
