@@ -66,7 +66,7 @@ func addConstraintCmd(con *pg.Constraint) *pg.AlterTableCmd {
 
 // parseExpr parses a standalone SQL expression.
 func parseExpr(s string) (*pg.Node, error) {
-	tree, err := pg.Parse("SELECT " + s)
+	tree, err := analyzer.ParseTree("SELECT " + s)
 	if err != nil {
 		return nil, err
 	}

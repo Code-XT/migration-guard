@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -267,9 +268,59 @@ type RawStatement struct {
 	Offset  int
 }
 
+// MaxChainTokens bounds the number of tokens in one operator chain (a run of
+// tokens at the same parenthesis depth between commas). libpg_query builds
+// such chains ("1+1+...", "x IS TRUE IS TRUE ...", "::int::int...") into a
+// left-deep tree and segfaults (killing the whole process; recover cannot
+// catch it) somewhere above ~40k tokens. Its own stack check already rejects
+// chains from ~10k tokens, so this limit refuses nothing it could parse.
+const MaxChainTokens = 20000
+
+// ErrTooComplex is returned for input that could crash the parser.
+var ErrTooComplex = errors.New("statement too deeply nested to analyze safely")
+
+// checkComplexity scans (iteratively, without building a tree) and rejects
+// input whose operator chains could overflow libpg_query's C stack.
+func checkComplexity(sql string) error {
+	res, err := pg.Scan(sql)
+	if err != nil {
+		return nil // let the parser report the real syntax error
+	}
+	counts := []int{0}
+	for _, t := range res.Tokens {
+		top := len(counts) - 1
+		switch t.Token {
+		case pg.Token_SQL_COMMENT, pg.Token_C_COMMENT:
+		case pg.Token_ASCII_40, pg.Token_ASCII_91: // ( [
+			counts = append(counts, 0)
+		case pg.Token_ASCII_41, pg.Token_ASCII_93: // ) ]
+			if top > 0 {
+				counts = counts[:top]
+			}
+			counts[len(counts)-1]++ // the parenthesised group is one operand
+		case pg.Token_ASCII_44, pg.Token_ASCII_59: // , ;
+			counts[top] = 0
+		default:
+			counts[top]++
+			if counts[top] > MaxChainTokens {
+				return fmt.Errorf("%w (more than %d tokens in one expression near byte %d)", ErrTooComplex, MaxChainTokens, t.Start)
+			}
+		}
+	}
+	return nil
+}
+
+// ParseTree is pg.Parse with the complexity guard. All parsing goes through it.
+func ParseTree(sql string) (*pg.ParseResult, error) {
+	if err := checkComplexity(sql); err != nil {
+		return nil, err
+	}
+	return pg.Parse(sql)
+}
+
 // Parse parses SQL into statements with source positions.
 func Parse(sql string) ([]RawStatement, error) {
-	tree, err := pg.Parse(sql)
+	tree, err := ParseTree(sql)
 	if err != nil {
 		return nil, fmt.Errorf("parse error: %w", err)
 	}

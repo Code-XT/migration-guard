@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -479,5 +480,29 @@ func TestQuoteIdentKeywords(t *testing.T) {
 		if got := QuoteIdent(in); got != want {
 			t.Errorf("QuoteIdent(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// Inputs that segfault libpg_query (stack overflow in C) must be rejected
+// before they reach it: a crash would take down the webhook server.
+func TestParserCrashGuard(t *testing.T) {
+	for name, sql := range map[string]string{
+		"plus":    "SELECT 1" + strings.Repeat("+1", 60000),
+		"is":      "SELECT true" + strings.Repeat(" IS TRUE", 60000),
+		"cast":    "SELECT 1" + strings.Repeat("::int", 60000),
+		"grouped": "SELECT (1)" + strings.Repeat("+(1)", 60000),
+	} {
+		if _, err := Analyze("x.sql", sql, Options{}); !errors.Is(err, ErrTooComplex) {
+			t.Errorf("%s: got %v, want ErrTooComplex", name, err)
+		}
+		if _, err := CatalogFromSQL(sql); err == nil {
+			t.Errorf("%s: CatalogFromSQL accepted it", name)
+		}
+	}
+	// Large but flat inputs are still fine.
+	big := "INSERT INTO users (id) VALUES (1)" + strings.Repeat(", (1)", 100000) + ";\n" +
+		"UPDATE users SET name = CASE id" + strings.Repeat(" WHEN 1 THEN 'a'", 2000) + " END WHERE id = 1;"
+	if _, err := Analyze("x.sql", big, Options{}); err != nil {
+		t.Fatalf("flat input rejected: %v", err)
 	}
 }
