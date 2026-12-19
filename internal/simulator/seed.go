@@ -45,7 +45,7 @@ func rowExpr(t *analyzer.Table, col *analyzer.Column, g string, rows int) (expr 
 		}
 		return fmt.Sprintf("((%s %% 10000) + 1) / 100.0", g), true, nil
 	case "text", "varchar", "citext", "name":
-		e := fmt.Sprintf("'%s_' || %s || '_' || substr(md5(%s::text), 1, 8)", col.Name, g, g)
+		e := fmt.Sprintf("%s || %s || '_' || substr(md5(%s::text), 1, 8)", analyzer.QuoteLiteral(col.Name+"_"), g, g)
 		if size > 0 {
 			e = fmt.Sprintf("left(%s, %d)", e, size)
 		}

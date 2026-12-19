@@ -296,3 +296,17 @@ func TestDockerRunFailureRemovesContainer(t *testing.T) {
 		t.Fatalf("container not cleaned up by name: %v", calls)
 	}
 }
+
+func TestSeedQuotesColumnNamesInLiterals(t *testing.T) {
+	cat, err := analyzer.CatalogFromSQL(`CREATE TABLE t (id bigint PRIMARY KEY, "o'brien" text NOT NULL);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts, err := SeedStatements(cat, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := analyzer.Parse(strings.Join(stmts, ";\n")); err != nil {
+		t.Fatalf("seed SQL does not parse: %v\n%s", err, strings.Join(stmts, "\n"))
+	}
+}
