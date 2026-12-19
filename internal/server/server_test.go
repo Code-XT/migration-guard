@@ -257,7 +257,7 @@ func TestWebhookAsync(t *testing.T) {
 }
 
 func TestAnalyzeEndpointAndHealth(t *testing.T) {
-	_, srv := newTestServer(t, &fakeGitHub{}, nil)
+	_, srv := newTestServer(t, &fakeGitHub{}, func(c *Config) { c.EnableAnalyzeAPI = true })
 	resp, err := http.Post(srv.URL+"/analyze?pg_version=10&file=x.sql", "text/plain",
 		strings.NewReader("ALTER TABLE t ADD COLUMN c int DEFAULT 0;"))
 	if err != nil {
@@ -313,4 +313,69 @@ func comment(id int64, body, login, typ string) issueComment {
 	c := issueComment{ID: id, Body: body}
 	c.User.Login, c.User.Type = login, typ
 	return c
+}
+
+func TestAnalyzeEndpointHardening(t *testing.T) {
+	// Disabled by default.
+	_, off := newTestServer(t, &fakeGitHub{}, nil)
+	resp, _ := http.Post(off.URL+"/analyze", "text/plain", strings.NewReader("SELECT 1"))
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/analyze should be off by default, got %d", resp.StatusCode)
+	}
+	_, srv := newTestServer(t, &fakeGitHub{}, func(c *Config) { c.EnableAnalyzeAPI = true })
+	resp, _ = http.Post(srv.URL+"/analyze", "text/plain", strings.NewReader(strings.Repeat("-- x\n", MaxAnalyzeBody/4)))
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized body: %d", resp.StatusCode)
+	}
+	// Input that would segfault the C parser gets an error, and the server lives on.
+	resp, _ = http.Post(srv.URL+"/analyze", "text/plain", strings.NewReader("SELECT 1"+strings.Repeat("+1", 60000)))
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("parser bomb: %d", resp.StatusCode)
+	}
+	if resp, err := http.Get(srv.URL + "/healthz"); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("server died: %v", err)
+	}
+}
+
+func TestWebhookMissingSignatureRejectedBeforeBody(t *testing.T) {
+	_, srv := newTestServer(t, &fakeGitHub{}, nil)
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/webhook", strings.NewReader(string(prPayload("opened"))))
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unsigned delivery: %v %v", resp, err)
+	}
+}
+
+func TestWebhookQueueBound(t *testing.T) {
+	block := make(chan struct{})
+	gh := &fakeGitHub{files: []PRFile{{Filename: "db/migrations/001_index.sql", Status: "added"}},
+		contents: map[string]string{"fork/app:db/migrations/001_index.sql@abc123": "SELECT 1;"}}
+	s, srv := newTestServer(t, gh, func(c *Config) {
+		c.Sync, c.MaxConcurrent, c.MaxQueued = false, 1, 2
+		inner := c.GitHub.BaseURL
+		blocking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-block
+			http.Redirect(w, r, inner+r.URL.String(), http.StatusTemporaryRedirect)
+		}))
+		t.Cleanup(blocking.Close)
+		c.GitHub.BaseURL = blocking.URL
+	})
+	codes := map[int]int{}
+	for i := 0; i < 4; i++ {
+		body := prPayload("opened")
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/webhook", strings.NewReader(string(body)))
+		req.Header.Set("X-GitHub-Event", "pull_request")
+		req.Header.Set("X-Hub-Signature-256", Sign(secret, body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes[resp.StatusCode]++
+	}
+	close(block)
+	s.Wait()
+	if codes[http.StatusAccepted] != 2 || codes[http.StatusServiceUnavailable] != 2 {
+		t.Fatalf("want 2 accepted + 2 rejected, got %v", codes)
+	}
 }

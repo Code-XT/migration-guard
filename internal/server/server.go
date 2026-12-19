@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Code-XT/migration-guard/internal/analyzer"
@@ -30,7 +31,7 @@ type Config struct {
 	AllowUnsigned bool     // accept unsigned deliveries (local testing only)
 	GitHub        *GitHub  // API client
 	Paths         []string // glob patterns (path.Match) selecting migration files; empty = any *.sql
-	SchemaPath    string   // optional repo path of the base schema, read at the PR head
+	SchemaPath    string   // optional repo path of the base schema, read at the PR base commit
 	PGVersion     int
 	FailOn        analyzer.Severity // severity that fails the commit status
 	StatusContext string
@@ -41,14 +42,24 @@ type Config struct {
 	Sync           bool
 	MaxConcurrent  int
 	ProcessTimeout time.Duration
+	// EnableAnalyzeAPI exposes the unauthenticated POST /analyze endpoint.
+	// Off by default: anyone who can reach it can spend the server's CPU.
+	EnableAnalyzeAPI bool
+	// MaxQueued bounds deliveries waiting for a processing slot; beyond it
+	// the webhook answers 503 (default 8 × MaxConcurrent).
+	MaxQueued int
 }
+
+// MaxAnalyzeBody is the largest SQL body /analyze accepts.
+const MaxAnalyzeBody = 1 << 20
 
 // Server is an http.Handler.
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
-	sem chan struct{}
-	wg  sync.WaitGroup
+	cfg    Config
+	mux    *http.ServeMux
+	sem    chan struct{}
+	wg     sync.WaitGroup
+	queued atomic.Int64
 }
 
 // New creates a server.
@@ -62,6 +73,9 @@ func New(cfg Config) *Server {
 	if cfg.MaxConcurrent <= 0 {
 		cfg.MaxConcurrent = 4
 	}
+	if cfg.MaxQueued <= 0 {
+		cfg.MaxQueued = 8 * cfg.MaxConcurrent
+	}
 	if cfg.ProcessTimeout <= 0 {
 		cfg.ProcessTimeout = 2 * time.Minute
 	}
@@ -71,7 +85,9 @@ func New(cfg Config) *Server {
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), sem: make(chan struct{}, cfg.MaxConcurrent)}
 	s.mux.HandleFunc("/healthz", s.handleHealth)
 	s.mux.HandleFunc("/webhook", s.handleWebhook)
-	s.mux.HandleFunc("/analyze", s.handleAnalyze)
+	if cfg.EnableAnalyzeAPI {
+		s.mux.HandleFunc("/analyze", s.handleAnalyze)
+	}
 	return s
 }
 
@@ -91,9 +107,16 @@ func (s *Server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST SQL to /analyze", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxAnalyzeBody))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("body too large or unreadable (limit %d bytes)", MaxAnalyzeBody), http.StatusRequestEntityTooLarge)
+		return
+	}
+	// Share the processing slots with webhook deliveries.
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-r.Context().Done():
 		return
 	}
 	pgv := s.cfg.PGVersion
@@ -142,12 +165,18 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 25<<20))
+	sig := r.Header.Get("X-Hub-Signature-256")
+	if sig == "" && !s.cfg.AllowUnsigned {
+		// Reject before reading a (possibly large) body.
+		http.Error(w, "missing signature", http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 25<<20)) // GitHub caps payloads at 25 MB
 	if err != nil {
 		http.Error(w, "cannot read body", http.StatusBadRequest)
 		return
 	}
-	if !s.cfg.AllowUnsigned || r.Header.Get("X-Hub-Signature-256") != "" {
+	if !s.cfg.AllowUnsigned || sig != "" {
 		if !VerifySignature(s.cfg.Secret, body, r.Header.Get("X-Hub-Signature-256")) {
 			s.cfg.Logger.Warn("rejected webhook with invalid signature", "delivery", r.Header.Get("X-GitHub-Delivery"))
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
@@ -188,9 +217,16 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
+	if s.queued.Add(1) > int64(s.cfg.MaxQueued) {
+		s.queued.Add(-1)
+		log.Warn("delivery rejected: queue full")
+		http.Error(w, "busy, redeliver later", http.StatusServiceUnavailable)
+		return
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer s.queued.Add(-1)
 		s.sem <- struct{}{}
 		defer func() { <-s.sem }()
 		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.ProcessTimeout)

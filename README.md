@@ -46,7 +46,7 @@ Requires Go 1.22+ (verified with a real 1.22.12 toolchain) and a C toolchain, be
 | `analyze <file\|dir\|->...` | Static AST analysis. `--json`, `--format markdown`, `--schema`, `--pg-version`, `--fail-on` | `1` on CRITICAL (configurable), `2` on input errors |
 | `simulate <file> --schema <base.sql>` | Shadow-DB replay under load. `--rows 200000`, `--workers`, `--blocker-tx 3s`, `--dsn`, `--json` | `1` if the measured verdict is CRITICAL |
 | `fix <file>` | Zero-downtime rewrite to stdout or `-o`. `--batch-size`, `--lock-timeout`, `--llm`, `--json` | `1` if a CRITICAL finding survives the rewrite |
-| `serve --port 8080` | GitHub PR webhook + `POST /analyze` JSON API | — |
+| `serve --port 8080` | GitHub PR webhook (+ optional `POST /analyze` JSON API) | — |
 
 ### `analyze`
 
@@ -126,7 +126,7 @@ GITHUB_WEBHOOK_SECRET=... GITHUB_TOKEN=... \
 
 On `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`) it verifies `X-Hub-Signature-256`, responds `202` immediately, then fetches the changed `.sql` files **at the head commit** (fork-aware) and the optional schema **at the base commit** (so a PR cannot weaken its own check by editing it), analyses them, sets a `migration-guard` commit status that you can make a required check, and upserts a single report comment (identified by a hidden marker and by the bot's own authorship, updated on every push). Token scopes: pull requests (write), commit statuses (write), contents (read).
 
-`POST /analyze?pg_version=16` with a SQL body returns the JSON report; `GET /healthz` for probes.
+`GET /healthz` for probes. With `--enable-analyze-api`, `POST /analyze?pg_version=16` with a SQL body (≤ 1 MiB) returns the JSON report; it is unauthenticated, so only enable it behind your own auth or on a private network. `--allow-unsigned` (accept deliveries without a signature) is refused unless `--addr` is a loopback address.
 
 ### CI
 

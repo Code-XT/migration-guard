@@ -26,6 +26,7 @@ func newServeCmd(g *globalOpts) *cobra.Command {
 		failOn        string
 		apiURL        string
 		allowUnsigned bool
+		analyzeAPI    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -33,7 +34,7 @@ func newServeCmd(g *globalOpts) *cobra.Command {
 		Long: `Serves:
   POST /webhook   GitHub webhook (pull_request events): analyses changed .sql files,
                   upserts a PR comment and sets a "migration-guard" commit status
-  POST /analyze   raw SQL in, JSON report out
+  POST /analyze   raw SQL in, JSON report out (only with --enable-analyze-api)
   GET  /healthz   liveness
 
 Environment:
@@ -51,6 +52,13 @@ Environment:
 			if secret == "" && !allowUnsigned {
 				return &ExitError{Code: 2, Err: errors.New("GITHUB_WEBHOOK_SECRET is not set (use --allow-unsigned only for local testing)")}
 			}
+			listen := addr
+			if listen == "" {
+				listen = net.JoinHostPort("", strconv.Itoa(port))
+			}
+			if allowUnsigned && !isLoopback(listen) {
+				return &ExitError{Code: 2, Err: fmt.Errorf("--allow-unsigned accepts forged deliveries; it is only allowed on a loopback address (e.g. --addr 127.0.0.1:%d), not %q", port, listen)}
+			}
 			logger := slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), nil))
 			if os.Getenv("GITHUB_TOKEN") == "" {
 				logger.Warn("GITHUB_TOKEN is not set: GitHub API calls will be unauthenticated and comments/statuses will fail")
@@ -59,12 +67,10 @@ Environment:
 				Secret: secret, AllowUnsigned: allowUnsigned,
 				GitHub: &server.GitHub{BaseURL: apiURL, Token: os.Getenv("GITHUB_TOKEN")},
 				Paths:  paths, SchemaPath: schemaPath, PGVersion: g.pgVersion, FailOn: threshold, Logger: logger,
+				EnableAnalyzeAPI: analyzeAPI,
 			})
-			listen := addr
-			if listen == "" {
-				listen = net.JoinHostPort("", strconv.Itoa(port))
-			}
-			httpSrv := &http.Server{Addr: listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
+			httpSrv := &http.Server{Addr: listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
@@ -90,9 +96,23 @@ Environment:
 	f.IntVarP(&port, "port", "p", 8080, "listen port")
 	f.StringVar(&addr, "addr", "", "listen address (overrides --port), e.g. 127.0.0.1:8080")
 	f.StringSliceVar(&paths, "paths", nil, "glob patterns or dir/ prefixes selecting migration files (default: every *.sql)")
-	f.StringVar(&schemaPath, "schema-path", "", "repository path of the base schema, read at the PR head commit")
+	f.StringVar(&schemaPath, "schema-path", "", "repository path of the base schema, read at the PR base commit")
 	f.StringVar(&failOn, "fail-on", "critical", "severity that fails the commit status: critical, warning, never")
 	f.StringVar(&apiURL, "github-api", "https://api.github.com", "GitHub API base URL (GHES: https://host/api/v3)")
-	f.BoolVar(&allowUnsigned, "allow-unsigned", false, "accept deliveries without a valid signature (local testing only)")
+	f.BoolVar(&allowUnsigned, "allow-unsigned", false, "accept deliveries without a signature (local testing only; requires a loopback --addr)")
+	f.BoolVar(&analyzeAPI, "enable-analyze-api", false, "expose the unauthenticated POST /analyze endpoint (put it behind your own auth)")
 	return cmd
+}
+
+// isLoopback reports whether a listen address binds only to loopback.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

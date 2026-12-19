@@ -155,6 +155,18 @@ func TestServeRequiresSecret(t *testing.T) {
 	}
 }
 
+func TestServeAllowUnsignedNeedsLoopback(t *testing.T) {
+	t.Setenv("GITHUB_WEBHOOK_SECRET", "")
+	if code, _, errOut := run(t, "serve", "--allow-unsigned", "--port", "0"); code != 2 || !strings.Contains(errOut, "loopback") {
+		t.Errorf("--allow-unsigned on all interfaces: %d %s", code, errOut)
+	}
+	for addr, want := range map[string]bool{"127.0.0.1:1": true, "[::1]:1": true, "localhost:1": true, ":8080": false, "0.0.0.0:1": false, "10.0.0.1:1": false} {
+		if isLoopback(addr) != want {
+			t.Errorf("isLoopback(%s) != %v", addr, want)
+		}
+	}
+}
+
 func TestVersionAndHelp(t *testing.T) {
 	if code, out, _ := run(t, "--version"); code != 0 || !strings.Contains(out, "dev") {
 		t.Errorf("version: %d %s", code, out)
