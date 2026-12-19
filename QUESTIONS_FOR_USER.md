@@ -5,7 +5,7 @@ ones marked **(decide)** are worth a look before this ships.
 
 ## Environment / repository
 
-1. **Git identity — resolved.** All commits are authored by `CodeX <rahuljhabokaro123@gmail.com>`
+1. **Git identity — resolved.** All commits are authored by `CodeX`
    (set repo-locally; the earlier commits were re-authored before anything was pushed).
 2. **Module path — resolved.** `github.com/Code-XT/migration-guard`.
 3. **Branch — resolved.** Work is on `main` (renamed from `master`). Nothing was pushed.
@@ -109,6 +109,19 @@ ones marked **(decide)** are worth a look before this ships.
     file is a generated dump that PRs are expected to update, this is the intended trade-off.
 29. The report comment is only edited if the token owner wrote it (`GET /user`); with
     GitHub App installation tokens (no `/user`), comments authored by a Bot are used.
+
+## Security review
+
+A security review before the first push found, and these commits fix:
+- a remote crash: long operator chains segfault libpg_query, so input is now scanned
+  and rejected first;
+- an unauthenticated `/analyze` endpoint, now off by default and size-limited;
+- unbounded webhook queueing, `--allow-unsigned` on public interfaces;
+- dollar-quote injection in generated DO blocks and trigger functions;
+- markdown/mention injection in PR comments;
+- over-trusted LLM output;
+- vulnerable dependencies (hence Go 1.25);
+- DSN password redaction gaps, and seed SQL quoting.
 
 ## Independent review
 
