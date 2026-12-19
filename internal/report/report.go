@@ -174,7 +174,7 @@ func Markdown(reports []*analyzer.Report) string {
 		return b.String()
 	}
 	for _, r := range reports {
-		fmt.Fprintf(&b, "### %s `%s`\n\n", Emoji(r.Severity), r.File)
+		fmt.Fprintf(&b, "### %s %s\n\n", Emoji(r.Severity), Code(r.File))
 		fmt.Fprintf(&b, "%d statements · **%d critical** · %d warning · %d safe (PostgreSQL %d)\n\n",
 			r.Summary.Statements, r.Summary.Critical, r.Summary.Warning, r.Summary.Safe, r.PGVersion)
 		if r.Summary.Critical+r.Summary.Warning == 0 {
@@ -183,16 +183,16 @@ func Markdown(reports []*analyzer.Report) string {
 		b.WriteString("| Line | Severity | Rule | Lock | Blocks | Statement |\n|---:|---|---|---|---|---|\n")
 		for _, s := range r.Statements {
 			for _, f := range s.Findings {
-				fmt.Fprintf(&b, "| %d | %s %s | `%s` | %s | %s | `%s` |\n", s.Line, Emoji(f.Severity), f.Severity, f.Rule,
-					lockLabel(f.LockMode), analyzer.BlocksSummary(f.LockMode), mdEscape(Truncate(s.SQL, 70)))
+				fmt.Fprintf(&b, "| %d | %s %s | `%s` | %s | %s | %s |\n", s.Line, Emoji(f.Severity), f.Severity, f.Rule,
+					lockLabel(f.LockMode), analyzer.BlocksSummary(f.LockMode), Code(Truncate(s.SQL, 70)))
 			}
 		}
 		b.WriteString("\n<details><summary>Details and suggested fixes</summary>\n\n")
 		for _, s := range r.Statements {
 			for _, f := range s.Findings {
-				fmt.Fprintf(&b, "- **Line %d · `%s`** — %s", s.Line, f.Rule, mdEscape(f.Message))
+				fmt.Fprintf(&b, "- **Line %d · `%s`** — %s", s.Line, f.Rule, Text(f.Message))
 				if f.Suggestion != "" {
-					fmt.Fprintf(&b, "<br>💡 %s", mdEscape(f.Suggestion))
+					fmt.Fprintf(&b, "<br>💡 %s", Text(f.Suggestion))
 				}
 				b.WriteString("\n")
 			}
@@ -205,6 +205,39 @@ func Markdown(reports []*analyzer.Report) string {
 	return b.String()
 }
 
-func mdEscape(s string) string {
-	return strings.NewReplacer("|", "\\|", "\n", " ").Replace(s)
+// Code renders s as a single-line inline code span that the content cannot
+// break out of: the fence is one backtick longer than the longest run of
+// backticks inside (CommonMark), and pipes are escaped for GFM tables.
+// Mentions and links inside code spans are not rendered by GitHub.
+func Code(s string) string {
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "|", "\\|").Replace(s)
+	longest, run := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || longest > 0 {
+		return fence + " " + s + " " + fence
+	}
+	return fence + s + fence
 }
+
+// mdSpecial are characters escaped in prose: markdown syntax and raw HTML.
+var mdSpecial = strings.NewReplacer(
+	"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]",
+	"<", "&lt;", ">", "&gt;", "|", "\\|", "#", "\\#", "!", "\\!", "~", "\\~",
+	// A zero-width space after @ stops GitHub turning text into a mention.
+	"@", "@\u200b",
+	"\r\n", " ", "\n", " ", "\r", " ",
+)
+
+// Text escapes prose that may contain user-controlled names (tables,
+// columns, types) so it renders literally: no links, mentions or HTML.
+func Text(s string) string { return mdSpecial.Replace(s) }

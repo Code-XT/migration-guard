@@ -341,7 +341,7 @@ func (s *Server) process(ctx context.Context, ev pullRequestEvent, log *slog.Log
 	if len(res.Errors) > 0 {
 		body += "\n### ⚠️ Could not analyse\n\n"
 		for _, e := range res.Errors {
-			body += "- `" + strings.ReplaceAll(e, "`", "'") + "`\n"
+			body += "- " + report.Code(e) + "\n"
 		}
 	}
 	// The status is the gate: set it first so a comment failure cannot

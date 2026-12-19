@@ -94,3 +94,69 @@ func TestRenderSimulation(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkdownInjection(t *testing.T) {
+	sql := "CREATE INDEX i ON \"@octocat [x](https://evil.example)\" (a);\n" +
+		"UPDATE t SET a = 'x` @octocat [click](https://evil.example) `';"
+	rep, err := analyzer.Analyze("db/`@octocat`.sql", sql, analyzer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := Markdown([]*analyzer.Report{rep})
+	// Outside code spans, no live mention or link may remain.
+	for _, line := range strings.Split(md, "\n") {
+		if strings.Contains(stripCodeSpans(line), "@octocat") || strings.Contains(stripCodeSpans(line), "](https://") {
+			t.Errorf("injectable markdown outside code: %q", line)
+		}
+	}
+	for in, want := range map[string]string{
+		"plain":  "`plain`",
+		"a`b":    "`` a`b ``",
+		"``x``":  "``` ``x`` ```",
+		"a|b\nc": "`a\\|b c`",
+	} {
+		if got := Code(in); got != want {
+			t.Errorf("Code(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// stripCodeSpans removes CommonMark inline code spans (matching backtick runs).
+func stripCodeSpans(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '`' {
+			j++
+		}
+		fence := s[i:j]
+		end := -1
+		for k := j; k < len(s); {
+			if s[k] == '`' {
+				m := k
+				for m < len(s) && s[m] == '`' {
+					m++
+				}
+				if m-k == len(fence) {
+					end = m
+					break
+				}
+				k = m
+				continue
+			}
+			k++
+		}
+		if end < 0 {
+			out.WriteString(fence)
+			i = j
+			continue
+		}
+		i = end
+	}
+	return out.String()
+}
