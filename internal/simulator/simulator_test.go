@@ -117,8 +117,19 @@ func TestRedact(t *testing.T) {
 	if got := redact("postgres://u:secret@h:5432/db"); strings.Contains(got, "secret") || !strings.Contains(got, "u:***@h") {
 		t.Errorf("redact url = %s", got)
 	}
-	if got := redact("host=h password=secret user=u"); strings.Contains(got, "secret") {
-		t.Errorf("redact kv = %s", got)
+	for _, dsn := range []string{
+		"host=h password=secret user=u",
+		"host=h password='a secret b' user=u",
+		`host=h password = 'it\'s secret' user=u`,
+		"host=h PASSWORD=secret",
+		"postgres://u@h/db?sslmode=disable&password=secret",
+	} {
+		if got := redact(dsn); strings.Contains(got, "secret") || !strings.Contains(got, "***") {
+			t.Errorf("redact(%q) = %s", dsn, got)
+		}
+	}
+	if got := redact("host=h password='x y' user=u"); got != "host=h password=*** user=u" {
+		t.Errorf("quoted value: %s", got)
 	}
 }
 

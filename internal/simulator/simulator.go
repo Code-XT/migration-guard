@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -551,19 +552,20 @@ func firstWords(s string, n int) string {
 
 // redact hides the password in a DSN for display.
 func redact(dsn string) string {
-	u, err := url.Parse(dsn)
-	if err != nil || u.User == nil {
-		if i := strings.Index(dsn, "password="); i >= 0 {
-			j := strings.IndexByte(dsn[i:], ' ')
-			if j < 0 {
-				return dsn[:i] + "password=***"
+	if u, err := url.Parse(dsn); err == nil && u.Scheme != "" {
+		if u.User != nil {
+			if _, has := u.User.Password(); has {
+				u.User = url.UserPassword(u.User.Username(), "***")
 			}
-			return dsn[:i] + "password=***" + dsn[i+j:]
 		}
-		return dsn
+		if q := u.Query(); q.Has("password") {
+			q.Set("password", "***")
+			u.RawQuery = q.Encode()
+		}
+		return strings.ReplaceAll(u.String(), "%2A%2A%2A", "***")
 	}
-	if _, has := u.User.Password(); has {
-		u.User = url.UserPassword(u.User.Username(), "***")
-	}
-	return strings.Replace(u.String(), "%2A%2A%2A", "***", 1)
+	// key=value form; values may be single-quoted with \' and \\ escapes.
+	return kvPassword.ReplaceAllString(dsn, "${1}***")
 }
+
+var kvPassword = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)(?:'(?:[^'\\]|\\.)*'?|\S+)`)
