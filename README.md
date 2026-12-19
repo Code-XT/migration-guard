@@ -37,7 +37,7 @@ make build            # → bin/migration-guard
 docker build -t migration-guard .
 ```
 
-Requires Go 1.22+ (verified with a real 1.22.12 toolchain) and a C toolchain, because `pg_query_go` compiles the actual PostgreSQL parser.
+Requires Go 1.25+ (the oldest Go that the patched pgx/x/text releases support) and a C toolchain, because `pg_query_go` compiles the actual PostgreSQL parser.
 
 ## Commands
 

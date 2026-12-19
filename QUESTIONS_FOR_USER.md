@@ -18,10 +18,11 @@ ones marked **(decide)** are worth a look before this ships.
 
 ## Go version
 
-5. **Go 1.22 floor kept literally.** The latest `pgx/v5` (v5.7.5+) requires Go 1.23+, so I
-   pinned `pgx v5.7.4` (go 1.21) and `golang.org/x/text v0.21.0` to keep `go 1.22` in
-   `go.mod`; the full suite passes on a real go1.22.12 toolchain. If you are happy to
-   require Go 1.23+, bump pgx to pick up its newer fixes.
+5. **Go 1.25 floor.** The spec asked for 1.22+, and the code was first pinned to old
+   `pgx v5.7.4` / `x/text v0.21.0` to build on 1.22. The security review found known
+   vulnerabilities in those (and in `protobuf v1.31`, `x/sys v0.30`); their fixes require
+   Go 1.25, which is also the oldest Go release still close to support. The suite is
+   verified on go1.25.9 and the current toolchain; `govulncheck` reports nothing.
 
 ## Analyzer semantics
 
