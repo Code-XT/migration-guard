@@ -26,11 +26,18 @@ func (st *state) ruleAlterTable(c *stmtCtx, at *pg.AlterTableStmt) {
 				st.ruleAddColumn(c, table, cd)
 			}
 		case pg.AlterTableType_AT_ValidateConstraint:
-			if key, ok := st.pendingNotNull[cmd.Name]; ok {
-				st.validatedNotNull[key] = true
+			if key, ok := st.pendingNotNull[normTable(table)+"|"+cmd.Name]; ok {
+				st.validatedNotNull[key] = cmd.Name
+			}
+		case pg.AlterTableType_AT_DropConstraint:
+			delete(st.pendingNotNull, normTable(table)+"|"+cmd.Name)
+			for key, name := range st.validatedNotNull {
+				if name == cmd.Name && strings.HasPrefix(key, normTable(table)+".") {
+					delete(st.validatedNotNull, key)
+				}
 			}
 		case pg.AlterTableType_AT_SetNotNull:
-			if st.opts.PGVersion >= 12 && st.validatedNotNull[normTable(table)+"."+cmd.Name] {
+			if _, proven := st.validatedNotNull[normTable(table)+"."+cmd.Name]; proven && st.opts.PGVersion >= 12 {
 				// PG12+ uses the validated CHECK (col IS NOT NULL) as proof and
 				// skips the full-table scan: metadata-only.
 				continue
@@ -227,9 +234,9 @@ func (st *state) ruleAddConstraint(c *stmtCtx, table string, con *pg.Constraint)
 		if col := notNullCheckColumn(con.RawExpr); col != "" {
 			key := normTable(table) + "." + col
 			if con.SkipValidation {
-				st.pendingNotNull[con.Conname] = key
+				st.pendingNotNull[normTable(table)+"|"+con.Conname] = key
 			} else {
-				st.validatedNotNull[key] = true
+				st.validatedNotNull[key] = con.Conname
 			}
 		}
 		if con.SkipValidation {
@@ -313,8 +320,18 @@ func (st *state) ruleAlterColumnType(c *stmtCtx, table string, cmd *pg.AlterTabl
 func typeChangeSafety(old *Column, nt *pg.TypeName, hasUsing bool) (Severity, string) {
 	newBase := baseTypeName(nt)
 	newMods := typmods(nt)
+	newArray := len(nt.ArrayBounds) > 0
 	if hasUsing {
 		return SeverityCritical, "with a USING expression"
+	}
+	if old == nil && newArray {
+		return SeverityCritical, "(current type unknown; assuming a rewrite)"
+	}
+	if old != nil && (old.Array || newArray) {
+		if old.Array == newArray && old.BaseType == newBase && equalMods(old.Typmods, newMods) {
+			return SeveritySafe, ""
+		}
+		return SeverityCritical, fmt.Sprintf("from %s", old.Type)
 	}
 	if old == nil {
 		if newBase == "text" || (newBase == "varchar" && len(newMods) == 0) {

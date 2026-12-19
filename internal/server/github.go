@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +18,9 @@ type GitHub struct {
 	BaseURL string // https://api.github.com (or a GHES /api/v3 URL)
 	Token   string
 	Client  *http.Client
+
+	loginOnce sync.Once
+	login     string // authenticated user's login ("" if unknown, e.g. App tokens)
 }
 
 // PRFile is an entry of GET /pulls/{n}/files.
@@ -109,9 +113,36 @@ func (g *GitHub) FileContent(ctx context.Context, repo, path, ref string) (strin
 type issueComment struct {
 	ID   int64  `json:"id"`
 	Body string `json:"body"`
+	User struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"user"`
 }
 
-// UpsertComment updates the PR comment containing marker, or creates one.
+// self returns the token owner's login. Installation tokens of GitHub Apps
+// cannot call /user; then "" is returned and bot authorship is used instead.
+func (g *GitHub) self(ctx context.Context) string {
+	g.loginOnce.Do(func() {
+		var u struct {
+			Login string `json:"login"`
+		}
+		if err := g.do(ctx, http.MethodGet, "/user", nil, "", &u); err == nil {
+			g.login = u.Login
+		}
+	})
+	return g.login
+}
+
+// ownComment reports whether a marker comment was written by us. Anyone can
+// paste the marker into a comment; editing theirs would fail (or worse).
+func (g *GitHub) ownComment(ctx context.Context, c issueComment) bool {
+	if me := g.self(ctx); me != "" {
+		return strings.EqualFold(c.User.Login, me)
+	}
+	return c.User.Type == "Bot"
+}
+
+// UpsertComment updates our PR comment containing marker, or creates one.
 func (g *GitHub) UpsertComment(ctx context.Context, repo string, number int, marker, body string) error {
 	for page := 1; page <= 20; page++ {
 		var comments []issueComment
@@ -119,7 +150,7 @@ func (g *GitHub) UpsertComment(ctx context.Context, repo string, number int, mar
 			return err
 		}
 		for _, c := range comments {
-			if strings.Contains(c.Body, marker) {
+			if strings.Contains(c.Body, marker) && g.ownComment(ctx, c) {
 				return g.do(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/issues/comments/%d", repo, c.ID), map[string]string{"body": body}, "", nil)
 			}
 		}

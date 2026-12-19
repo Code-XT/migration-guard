@@ -36,8 +36,9 @@ type state struct {
 	lockTimeoutHit bool
 	txHeavyLocks   []string // tables ACCESS EXCLUSIVE-locked in the current tx
 	// NOT NULL proofs: CHECK (col IS NOT NULL) constraints seen in this file.
-	pendingNotNull   map[string]string // constraint name -> "table.col" (NOT VALID)
-	validatedNotNull map[string]bool   // "table.col" with a validated proof
+	pendingNotNull   map[string]string // "table|constraint" -> "table.col" (NOT VALID)
+	validatedNotNull map[string]string // "table.col" -> name of the validated proof constraint
+	txLockTimeout    bool              // SET LOCAL lock_timeout inside the current transaction
 }
 
 // Analyze parses and analyses a migration.
@@ -50,7 +51,7 @@ func Analyze(file, sql string, opts Options) (*Report, error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	st := &state{opts: opts, catalog: opts.Catalog.Clone(), newTables: map[string]bool{},
-		pendingNotNull: map[string]string{}, validatedNotNull: map[string]bool{}}
+		pendingNotNull: map[string]string{}, validatedNotNull: map[string]string{}}
 	rep := &Report{File: file, PGVersion: opts.PGVersion}
 	for i, raw := range stmts {
 		sr := st.analyzeStatement(raw)
@@ -130,26 +131,43 @@ func (st *state) analyzeStatement(raw RawStatement) StatementReport {
 	switch {
 	case n.GetTransactionStmt() != nil:
 		rep.Kind = "TRANSACTION"
-		switch n.GetTransactionStmt().Kind {
+		ts := n.GetTransactionStmt()
+		switch ts.Kind {
 		case pg.TransactionStmtKind_TRANS_STMT_BEGIN, pg.TransactionStmtKind_TRANS_STMT_START:
 			st.inTx = true
 		case pg.TransactionStmtKind_TRANS_STMT_COMMIT, pg.TransactionStmtKind_TRANS_STMT_ROLLBACK,
 			pg.TransactionStmtKind_TRANS_STMT_PREPARE:
-			st.inTx = false
+			// COMMIT/ROLLBACK AND CHAIN immediately start a new transaction.
+			st.inTx = ts.Chain && ts.Kind != pg.TransactionStmtKind_TRANS_STMT_PREPARE
 			st.txHeavyLocks = nil
+			st.txLockTimeout = false
 		}
 	case n.GetVariableSetStmt() != nil:
 		rep.Kind = "SET"
 		vs := n.GetVariableSetStmt()
-		if strings.EqualFold(vs.Name, "lock_timeout") && vs.Kind == pg.VariableSetKind_VAR_SET_VALUE {
-			st.lockTimeout = !isZeroSetting(vs.Args)
+		if strings.EqualFold(vs.Name, "lock_timeout") || vs.Kind == pg.VariableSetKind_VAR_RESET_ALL {
+			set := vs.Kind == pg.VariableSetKind_VAR_SET_VALUE && !isZeroSetting(vs.Args)
+			switch {
+			case vs.IsLocal:
+				// SET LOCAL only lasts until the end of the transaction (and
+				// is a no-op outside one).
+				st.txLockTimeout = set && st.inTx
+			default: // SET, SET TO DEFAULT, RESET, RESET ALL
+				st.lockTimeout = set
+				st.txLockTimeout = false
+			}
 		}
 	case n.GetCreateStmt() != nil:
 		rep.Kind = "CREATE TABLE"
-		name := RangeVarName(n.GetCreateStmt().Relation)
+		cs := n.GetCreateStmt()
+		name := RangeVarName(cs.Relation)
 		c.touch(name, LockNone)
-		st.newTables[normTable(name)] = true
-		c.newTable = true
+		// CREATE TABLE IF NOT EXISTS on a table the schema already has is a
+		// no-op: the existing (populated) table is NOT new.
+		if !(cs.IfNotExists && st.catalog.Table(name) != nil) {
+			st.newTables[normTable(name)] = true
+			c.newTable = true
+		}
 		for _, elt := range n.GetCreateStmt().TableElts {
 			if con := elt.GetConstraint(); con != nil && con.Contype == pg.ConstrType_CONSTR_FOREIGN {
 				// FK creation locks the referenced table (SHARE ROW EXCLUSIVE),
@@ -245,8 +263,7 @@ func (st *state) analyzeStatement(raw RawStatement) StatementReport {
 	}
 
 	// Cross-statement rules.
-	if c.lock >= LockShare && !st.lockTimeout && !st.lockTimeoutHit && !st.opts.SkipLockTimeoutRule && hasExistingTable(c) {
-		st.lockTimeoutHit = true
+	if c.lock >= LockShare && !st.lockTimeout && !st.txLockTimeout && !st.lockTimeoutHit && !st.opts.SkipLockTimeoutRule && hasExistingTable(c) {
 		c.add(Finding{
 			Rule: "missing-lock-timeout", Severity: SeverityWarning, LockMode: c.lock, Impact: ImpactMetadata,
 			Message: "Takes " + c.lock.Article() + " " + c.lock.String() + " lock without a lock_timeout. If it waits behind a long-running query, " +
@@ -284,6 +301,13 @@ func (st *state) analyzeStatement(raw RawStatement) StatementReport {
 			kept = append(kept, f)
 		}
 		rep.Findings = kept
+	}
+	// Reported once per file, but only if it survived suppressions: an
+	// ignore comment on one statement must not silence the whole file.
+	for _, f := range rep.Findings {
+		if f.Rule == "missing-lock-timeout" {
+			st.lockTimeoutHit = true
+		}
 	}
 
 	for _, t := range rep.Tables {

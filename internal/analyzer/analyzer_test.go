@@ -362,3 +362,122 @@ ALTER TABLE users DROP CONSTRAINT users_name_not_null;`
 		t.Fatalf("PG11 must still flag set-not-null")
 	}
 }
+
+// Regression tests from the independent review.
+
+func TestQuotedTableNamesAreDistinct(t *testing.T) {
+	rep := analyze(t, `CREATE TABLE "Users" (id int);
+CREATE INDEX i ON users (email);
+TRUNCATE users;`)
+	if rep.Severity != SeverityCritical || !rep.HasRule("create-index-non-concurrent") || !rep.HasRule("truncate") {
+		t.Fatalf(`creating "Users" must not make users new: %+v`, rep.Findings())
+	}
+}
+
+func TestCreateTableIfNotExistsOnExistingTable(t *testing.T) {
+	rep := analyze(t, `CREATE TABLE IF NOT EXISTS users (id bigint);
+ALTER TABLE users ALTER COLUMN name SET NOT NULL;`)
+	if !rep.HasRule("set-not-null") {
+		t.Fatalf("IF NOT EXISTS on an existing table must not mark it new: %+v", rep.Findings())
+	}
+	rep = analyze(t, `CREATE TABLE IF NOT EXISTS brand_new (id bigint, c text);
+ALTER TABLE brand_new ALTER COLUMN c SET NOT NULL;`)
+	if rep.Severity != SeveritySafe {
+		t.Fatalf("IF NOT EXISTS on an unknown table is new: %+v", rep.Findings())
+	}
+}
+
+func TestNotNullProofIsPerTableAndDroppable(t *testing.T) {
+	rep := analyze(t, `ALTER TABLE users ADD CONSTRAINT nn CHECK (email IS NOT NULL) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT nn CHECK (email IS NOT NULL) NOT VALID;
+ALTER TABLE orders VALIDATE CONSTRAINT nn;
+ALTER TABLE users ALTER COLUMN email SET NOT NULL;`)
+	if !rep.HasRule("set-not-null") {
+		t.Fatalf("validating orders.nn must not prove users.email")
+	}
+	rep = analyze(t, `ALTER TABLE users ADD CONSTRAINT nn CHECK (name IS NOT NULL);
+ALTER TABLE users DROP CONSTRAINT nn;
+ALTER TABLE users ALTER COLUMN name SET NOT NULL;`)
+	if !rep.HasRule("set-not-null") {
+		t.Fatalf("a dropped proof must not count")
+	}
+}
+
+func TestArrayTypeChanges(t *testing.T) {
+	cat, _ := CatalogFromSQL("CREATE TABLE t (id int PRIMARY KEY, tags text[], name text);")
+	for sql, want := range map[string]Severity{
+		"ALTER TABLE t ALTER COLUMN tags TYPE text;":   SeverityCritical,
+		"ALTER TABLE t ALTER COLUMN name TYPE text[];": SeverityCritical,
+		"ALTER TABLE t ALTER COLUMN tags TYPE text[];": SeveritySafe,
+		"ALTER TABLE x ALTER COLUMN c TYPE text[];":    SeverityCritical,
+	} {
+		rep, _ := Analyze("x.sql", sql, Options{Catalog: cat, SkipLockTimeoutRule: true})
+		if rep.Severity != want {
+			t.Errorf("%s: %s, want %s", sql, rep.Severity, want)
+		}
+	}
+}
+
+func TestIgnoreDoesNotSilenceLockTimeoutForFile(t *testing.T) {
+	rep, _ := Analyze("x.sql", `-- migration-guard:ignore
+ALTER TABLE users ADD COLUMN a text;
+ALTER TABLE users ADD COLUMN b text;`, Options{})
+	if !rep.HasRule("missing-lock-timeout") || rep.Statements[1].Findings[0].Rule != "missing-lock-timeout" {
+		t.Fatalf("lock-timeout warning should move to the next statement: %+v", rep.Findings())
+	}
+}
+
+func TestLockTimeoutScoping(t *testing.T) {
+	cases := map[string]bool{ // sql -> expect warning
+		"BEGIN; SET LOCAL lock_timeout = '1s'; ALTER TABLE users ADD COLUMN a text; COMMIT;":         false,
+		"BEGIN; SET LOCAL lock_timeout = '1s'; COMMIT; ALTER TABLE users ADD COLUMN a text;":         true,
+		"SET LOCAL lock_timeout = '1s'; ALTER TABLE users ADD COLUMN a text;":                        true,
+		"SET lock_timeout = '1s'; RESET lock_timeout; ALTER TABLE users ADD COLUMN a text;":          true,
+		"SET lock_timeout = '1s'; SET lock_timeout TO DEFAULT; ALTER TABLE users ADD COLUMN a text;": true,
+		"SET lock_timeout = '1s'; RESET ALL; ALTER TABLE users ADD COLUMN a text;":                   true,
+		"BEGIN; CREATE INDEX CONCURRENTLY i ON users (email); COMMIT;":                               true,
+		"BEGIN; COMMIT AND CHAIN; CREATE INDEX CONCURRENTLY i ON users (email); COMMIT;":             false,
+	}
+	for sql, want := range cases {
+		rep, err := Analyze("x.sql", sql, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(sql, "CONCURRENTLY") {
+			// AND CHAIN keeps the transaction open, so CONCURRENTLY must still be flagged.
+			if !rep.HasRule("concurrently-in-transaction") {
+				t.Errorf("%s: CONCURRENTLY inside a (chained) transaction not flagged", sql)
+			}
+			continue
+		}
+		if got := rep.HasRule("missing-lock-timeout"); got != want {
+			t.Errorf("%s: warning=%v, want %v", sql, got, want)
+		}
+	}
+}
+
+func TestClassifyWhereStrict(t *testing.T) {
+	for sql, want := range map[string]string{
+		"UPDATE users SET name='x' WHERE id > 0 AND email < 'z';":      "unbatched-update",
+		"UPDATE users SET name='x' WHERE id = 1 OR name = 'y';":        "unbatched-update",
+		"UPDATE users SET name='x' WHERE id > 0 AND id < 1000;":        "",
+		"UPDATE users SET name='x' WHERE id = 7 AND name IS NULL;":     "",
+		"UPDATE users SET name='x' WHERE (id = 1 OR id = 2) AND true;": "unbatched-update",
+	} {
+		rep := analyze(t, sql)
+		if want == "" && rep.Severity != SeveritySafe || want != "" && !rep.HasRule(want) {
+			t.Errorf("%s: %+v", sql, rep.Findings())
+		}
+	}
+}
+
+func TestQuoteIdentKeywords(t *testing.T) {
+	for in, want := range map[string]string{
+		"left": `"left"`, "user": `"user"`, "binary": `"binary"`, "verbose": `"verbose"`, "collation": `"collation"`,
+		"concurrently": `"concurrently"`, "name": "name", "status": "status", "id": "id", "Users": `"Users"`, `a"b`: `"a""b"`,
+	} {
+		if got := QuoteIdent(in); got != want {
+			t.Errorf("QuoteIdent(%q) = %s, want %s", in, got, want)
+		}
+	}
+}

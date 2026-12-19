@@ -124,7 +124,7 @@ GITHUB_WEBHOOK_SECRET=... GITHUB_TOKEN=... \
   migration-guard serve --port 8080 --paths 'db/migrations/*.sql' --schema-path db/schema.sql
 ```
 
-On `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`) it verifies `X-Hub-Signature-256`, responds `202` immediately, then fetches the changed `.sql` files **at the head commit** (fork-aware), analyses them, upserts a single report comment (identified by a hidden marker, updated on every push) and sets a `migration-guard` commit status that you can make a required check. Token scopes: pull requests (write), commit statuses (write), contents (read).
+On `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`) it verifies `X-Hub-Signature-256`, responds `202` immediately, then fetches the changed `.sql` files **at the head commit** (fork-aware) and the optional schema **at the base commit** (so a PR cannot weaken its own check by editing it), analyses them, sets a `migration-guard` commit status that you can make a required check, and upserts a single report comment (identified by a hidden marker and by the bot's own authorship, updated on every push). Token scopes: pull requests (write), commit statuses (write), contents (read).
 
 `POST /analyze?pg_version=16` with a SQL body returns the JSON report; `GET /healthz` for probes.
 

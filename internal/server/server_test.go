@@ -35,6 +35,8 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		p := r.URL.Path
 		body, _ := io.ReadAll(r.Body)
 		switch {
+		case r.Method == http.MethodGet && p == "/user":
+			_, _ = w.Write([]byte(`{"login":"mg-bot"}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(p, "/pulls/7/files"):
 			_ = json.NewEncoder(w).Encode(f.files)
 		case r.Method == http.MethodGet && strings.Contains(p, "/contents/"):
@@ -81,7 +83,8 @@ const secret = "s3cret"
 
 func prPayload(action string) []byte {
 	return []byte(fmt.Sprintf(`{"action":%q,"number":7,
-	  "pull_request":{"head":{"sha":"abc123","repo":{"full_name":"fork/app"}}},
+	  "pull_request":{"head":{"sha":"abc123","repo":{"full_name":"fork/app"}},
+	                  "base":{"sha":"base99","repo":{"full_name":"acme/app"}}},
 	  "repository":{"full_name":"acme/app"}}`, action))
 }
 
@@ -129,7 +132,7 @@ func TestWebhookCriticalPR(t *testing.T) {
 		},
 		contents: map[string]string{
 			"fork/app:db/migrations/001_index.sql@abc123": "CREATE INDEX orders_user_idx ON orders (user_id);",
-			"fork/app:db/schema.sql@abc123":               "CREATE TABLE orders (id bigserial PRIMARY KEY, user_id bigint);",
+			"acme/app:db/schema.sql@base99":               "CREATE TABLE orders (id bigserial PRIMARY KEY, user_id bigint);",
 		},
 	}
 	_, srv := newTestServer(t, gh, nil)
@@ -153,8 +156,8 @@ func TestWebhookCriticalPR(t *testing.T) {
 		gh.statuses[0]["path"] != "/repos/acme/app/statuses/abc123" {
 		t.Fatalf("statuses = %v", gh.statuses)
 	}
-	// Contents come from the head (fork) repository at the head SHA.
-	if gh.contentOf[0] != "fork/app:db/schema.sql@abc123" {
+	// The schema comes from the base commit; migrations from the head (fork).
+	if gh.contentOf[0] != "acme/app:db/schema.sql@base99" || gh.contentOf[1] != "fork/app:db/migrations/001_index.sql@abc123" {
 		t.Errorf("content fetches = %v", gh.contentOf)
 	}
 }
@@ -163,7 +166,11 @@ func TestWebhookUpdatesExistingComment(t *testing.T) {
 	gh := &fakeGitHub{
 		files:    []PRFile{{Filename: "db/migrations/002.sql", Status: "modified"}},
 		contents: map[string]string{"fork/app:db/migrations/002.sql@abc123": "SET lock_timeout = '1s';\nALTER TABLE t ADD COLUMN c text;"},
-		comments: []issueComment{{ID: 1, Body: "LGTM"}, {ID: 42, Body: report.CommentMarker + "\nold"}},
+		comments: []issueComment{
+			{ID: 1, Body: "LGTM"},
+			comment(7, report.CommentMarker+" pasted by a human", "mallory", "User"),
+			comment(42, report.CommentMarker+"\nold", "mg-bot", "User"),
+		},
 	}
 	_, srv := newTestServer(t, gh, nil)
 	body := prPayload("synchronize")
@@ -300,4 +307,10 @@ func TestMatches(t *testing.T) {
 	if !New(Config{}).matches("anything/at/all.SQL") {
 		t.Error("no patterns should match every .sql file")
 	}
+}
+
+func comment(id int64, body, login, typ string) issueComment {
+	c := issueComment{ID: id, Body: body}
+	c.User.Login, c.User.Type = login, typ
+	return c
 }

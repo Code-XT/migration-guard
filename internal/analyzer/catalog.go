@@ -16,6 +16,7 @@ type Column struct {
 	NotNull    bool
 	HasDefault bool
 	Identity   bool // serial / identity / generated: value supplied by the database
+	Array      bool
 }
 
 // ForeignKey is a single-column-or-more foreign key reference.
@@ -67,8 +68,11 @@ func CatalogFromSQL(sql string) (*Catalog, error) {
 	return c, nil
 }
 
+// normTable normalises a table name. The parser has already folded unquoted
+// identifiers to lower case, so case is preserved here: "Users" and users are
+// different tables.
 func normTable(name string) string {
-	return strings.TrimPrefix(strings.ToLower(name), "public.")
+	return strings.TrimPrefix(name, "public.")
 }
 
 // Table returns a table by (optionally schema-qualified) name.
@@ -192,6 +196,7 @@ func (c *Catalog) Apply(n *pg.Node) {
 						col.Type = TypeNameString(cd.TypeName)
 						col.BaseType = baseTypeName(cd.TypeName)
 						col.Typmods = typmods(cd.TypeName)
+						col.Array = len(cd.TypeName.ArrayBounds) > 0
 					}
 				}
 			case pg.AlterTableType_AT_SetNotNull:
@@ -251,6 +256,7 @@ func columnFromDef(cd *pg.ColumnDef) *Column {
 		BaseType: baseTypeName(cd.TypeName),
 		Typmods:  typmods(cd.TypeName),
 		NotNull:  cd.IsNotNull,
+		Array:    len(cd.TypeName.GetArrayBounds()) > 0,
 	}
 	if strings.HasPrefix(col.BaseType, "serial") {
 		col.Identity = true

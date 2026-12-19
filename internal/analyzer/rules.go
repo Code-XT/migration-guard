@@ -275,49 +275,89 @@ const (
 	whereBatched
 )
 
-// classifyWhere recognises point lookups on the primary key, key ranges
-// (BETWEEN / lower+upper bounds) and LIMITed sub-selects as bounded.
+// classifyWhere recognises bounded predicates among the top-level AND
+// conjuncts: a primary-key point lookup (= / IN list), a key range (BETWEEN, or
+// lower and upper bounds on the same column) or a LIMITed sub-select. Anything
+// under OR proves nothing.
 func classifyWhere(where *pg.Node, pk []string) whereClass {
-	var lower, upper, between, limited, point bool
-	Walk(where, func(m proto.Message) bool {
-		switch v := m.(type) {
-		case *pg.SelectStmt:
-			if v.LimitCount != nil {
-				limited = true
-			}
-		case *pg.A_Expr:
-			switch v.Kind {
-			case pg.A_Expr_Kind_AEXPR_BETWEEN, pg.A_Expr_Kind_AEXPR_NOT_BETWEEN:
-				between = true
-			case pg.A_Expr_Kind_AEXPR_OP:
-				op := strings.Join(stringList(v.Name), "")
-				switch op {
-				case ">", ">=":
-					lower = true
-				case "<", "<=":
-					upper = true
-				case "=":
-					if isColumn(v.Lexpr, pk) && isConstish(v.Rexpr) || isColumn(v.Rexpr, pk) && isConstish(v.Lexpr) {
-						point = true
-					}
+	lower, upper := map[string]bool{}, map[string]bool{}
+	result := whereUnbounded
+	for _, conj := range andConjuncts(where) {
+		if conj.GetSubLink() != nil || conj.GetAExpr() != nil {
+			limited := false
+			Walk(conj, func(m proto.Message) bool {
+				if sel, ok := m.(*pg.SelectStmt); ok && sel.LimitCount != nil {
+					limited = true
 				}
-			case pg.A_Expr_Kind_AEXPR_IN:
-				if isColumn(v.Lexpr, pk) {
-					if l := v.Rexpr.GetList(); l != nil && len(l.Items) <= 1000 {
-						point = true
-					}
+				return !limited
+			})
+			if limited && conj.GetBoolExpr() == nil {
+				return whereBatched
+			}
+		}
+		v := conj.GetAExpr()
+		if v == nil {
+			continue
+		}
+		col := columnName(v.Lexpr)
+		switch v.Kind {
+		case pg.A_Expr_Kind_AEXPR_BETWEEN:
+			if col != "" {
+				return whereBatched
+			}
+		case pg.A_Expr_Kind_AEXPR_OP:
+			op := strings.Join(stringList(v.Name), "")
+			switch op {
+			case ">", ">=":
+				if col != "" && isConstish(v.Rexpr) {
+					lower[col] = true
+				}
+			case "<", "<=":
+				if col != "" && isConstish(v.Rexpr) {
+					upper[col] = true
+				}
+			case "=":
+				if isColumn(v.Lexpr, pk) && isConstish(v.Rexpr) || isColumn(v.Rexpr, pk) && isConstish(v.Lexpr) {
+					result = wherePoint
+				}
+			}
+		case pg.A_Expr_Kind_AEXPR_IN:
+			if isColumn(v.Lexpr, pk) {
+				if l := v.Rexpr.GetList(); l != nil && len(l.Items) <= 1000 {
+					result = wherePoint
 				}
 			}
 		}
-		return true
-	})
-	switch {
-	case limited || between || (lower && upper):
-		return whereBatched
-	case point:
-		return wherePoint
 	}
-	return whereUnbounded
+	for c := range lower {
+		if upper[c] {
+			return whereBatched
+		}
+	}
+	return result
+}
+
+// andConjuncts flattens nested AND expressions.
+func andConjuncts(n *pg.Node) []*pg.Node {
+	if be := n.GetBoolExpr(); be != nil && be.Boolop == pg.BoolExprType_AND_EXPR {
+		var out []*pg.Node
+		for _, a := range be.Args {
+			out = append(out, andConjuncts(a)...)
+		}
+		return out
+	}
+	return []*pg.Node{n}
+}
+
+func columnName(n *pg.Node) string {
+	cr := n.GetColumnRef()
+	if cr == nil || len(cr.Fields) == 0 {
+		return ""
+	}
+	if s := cr.Fields[len(cr.Fields)-1].GetString_(); s != nil {
+		return s.Sval
+	}
+	return ""
 }
 
 func isColumn(n *pg.Node, names []string) bool {

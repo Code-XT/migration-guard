@@ -33,7 +33,23 @@ func qi(name string) string { return analyzer.QuoteIdent(name) }
 
 func strNode(s string) *pg.Node { return pg.MakeStrNode(s) }
 
-func alterNode(rel *pg.RangeVar, cmds ...*pg.AlterTableCmd) *pg.Node {
+// alterNode builds ALTER TABLE rel <cmds>, preserving IF EXISTS of the
+// statement being rewritten.
+func (rw *rewriter) alterNode(rel *pg.RangeVar, cmds ...*pg.AlterTableCmd) *pg.Node {
+	n := alterNodePlain(rel, cmds...)
+	n.GetAlterTableStmt().MissingOk = rw.ifExists
+	return n
+}
+
+// alterPrefix is "ALTER TABLE " or "ALTER TABLE IF EXISTS ".
+func (rw *rewriter) alterPrefix() string {
+	if rw.ifExists {
+		return "ALTER TABLE IF EXISTS "
+	}
+	return "ALTER TABLE "
+}
+
+func alterNodePlain(rel *pg.RangeVar, cmds ...*pg.AlterTableCmd) *pg.Node {
 	nodes := make([]*pg.Node, len(cmds))
 	for i, c := range cmds {
 		nodes[i] = &pg.Node{Node: &pg.Node_AlterTableCmd{AlterTableCmd: c}}
@@ -95,8 +111,27 @@ func (rw *rewriter) dropIndex(p *plan, raw analyzer.RawStatement) string {
 
 func (rw *rewriter) reindex(p *plan, raw analyzer.RawStatement) string {
 	rs := proto.Clone(raw.Node.GetReindexStmt()).(*pg.ReindexStmt)
-	rs.Params = append(rs.Params, pg.MakeSimpleDefElemNode("concurrently", nil, 0))
-	p.add(deparse(&pg.Node{Node: &pg.Node_ReindexStmt{ReindexStmt: rs}}), "Rebuild without blocking writes (PostgreSQL 12+).")
+	kind := map[pg.ReindexObjectType]string{
+		pg.ReindexObjectType_REINDEX_OBJECT_INDEX: "INDEX", pg.ReindexObjectType_REINDEX_OBJECT_TABLE: "TABLE",
+		pg.ReindexObjectType_REINDEX_OBJECT_SCHEMA: "SCHEMA", pg.ReindexObjectType_REINDEX_OBJECT_DATABASE: "DATABASE",
+	}[rs.Kind]
+	if rw.opts.PGVersion < 12 || kind == "" {
+		p.add(raw.SQL, "MANUAL REVIEW: REINDEX CONCURRENTLY needs PostgreSQL 12+ and is not available for REINDEX SYSTEM.")
+		p.unresolved = append(p.unresolved, fmt.Sprintf("line %d: REINDEX cannot be made concurrent here", raw.Line))
+		return "left unchanged (manual review)"
+	}
+	if rw.opts.PGVersion >= 14 {
+		// Parenthesised option syntax (keeps VERBOSE, TABLESPACE, ...).
+		rs.Params = append(rs.Params, pg.MakeSimpleDefElemNode("concurrently", nil, 0))
+		p.add(deparse(&pg.Node{Node: &pg.Node_ReindexStmt{ReindexStmt: rs}}), "Rebuild without blocking writes.")
+	} else {
+		// PostgreSQL 12/13 only accept the keyword form.
+		target := q(analyzer.RangeVarName(rs.Relation))
+		if rs.Relation == nil {
+			target = qi(rs.Name)
+		}
+		p.add(fmt.Sprintf("REINDEX %s CONCURRENTLY %s", kind, target), "Rebuild without blocking writes.")
+	}
 	return "REINDEX → REINDEX CONCURRENTLY"
 }
 
@@ -118,10 +153,12 @@ func (rw *rewriter) vacuumFull(p *plan, raw analyzer.RawStatement) string {
 
 func (rw *rewriter) alterTable(p *plan, at *pg.AlterTableStmt) string {
 	table := analyzer.RangeVarName(at.Relation)
+	rw.ifExists = at.MissingOk
+	defer func() { rw.ifExists = false }()
 	var pending []*pg.AlterTableCmd
 	flush := func() {
 		if len(pending) > 0 {
-			p.add(deparse(alterNode(at.Relation, pending...)))
+			p.add(deparse(rw.alterNode(at.Relation, pending...)))
 			pending = nil
 		}
 	}
@@ -138,7 +175,7 @@ func (rw *rewriter) alterTable(p *plan, at *pg.AlterTableStmt) string {
 		flush()
 		switch cmd.Subtype {
 		case pg.AlterTableType_AT_AddColumn:
-			descs = append(descs, rw.addColumn(p, at.Relation, cmd.Def.GetColumnDef()))
+			descs = append(descs, rw.addColumn(p, at.Relation, cmd.Def.GetColumnDef(), cmd.MissingOk))
 		case pg.AlterTableType_AT_SetNotNull:
 			rw.notNullSteps(p, at.Relation, cmd.Name)
 			descs = append(descs, "SET NOT NULL → validated CHECK constraint, then SET NOT NULL without a scan")
@@ -147,8 +184,8 @@ func (rw *rewriter) alterTable(p *plan, at *pg.AlterTableStmt) string {
 		case pg.AlterTableType_AT_AddConstraint:
 			descs = append(descs, rw.addConstraint(p, at.Relation, cmd.Def.GetConstraint()))
 		default:
-			p.add(deparse(alterNode(at.Relation, cmd)), "MANUAL REVIEW: no automatic zero-downtime rewrite for this ALTER TABLE form.")
-			p.unresolved = append(p.unresolved, fmt.Sprintf("ALTER TABLE %s %s has no automatic rewrite (consider pg_repack)", table,
+			p.add(deparse(rw.alterNode(at.Relation, cmd)), "MANUAL REVIEW: no automatic zero-downtime rewrite for this ALTER TABLE form.")
+			p.unresolved = append(p.unresolved, fmt.Sprintf(rw.alterPrefix()+"%s %s has no automatic rewrite (consider pg_repack)", table,
 				strings.TrimPrefix(cmd.Subtype.String(), "AT_")))
 			descs = append(descs, "left unchanged (manual review)")
 		}
@@ -159,7 +196,7 @@ func (rw *rewriter) alterTable(p *plan, at *pg.AlterTableStmt) string {
 
 // cmdIsSafe analyses a single sub-command in isolation.
 func (rw *rewriter) cmdIsSafe(at *pg.AlterTableStmt, cmd *pg.AlterTableCmd) bool {
-	sql := deparse(alterNode(at.Relation, cmd))
+	sql := deparse(rw.alterNode(at.Relation, cmd))
 	rep, err := analyzer.Analyze("cmd", sql, analyzer.Options{PGVersion: rw.opts.PGVersion, Catalog: rw.catalog, SkipLockTimeoutRule: true})
 	if err != nil || len(rep.Statements) == 0 {
 		return false
@@ -167,7 +204,7 @@ func (rw *rewriter) cmdIsSafe(at *pg.AlterTableStmt, cmd *pg.AlterTableCmd) bool
 	return len(substantiveRules(rep.Statements[0])) == 0
 }
 
-func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) string {
+func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef, ifNotExists bool) string {
 	table := analyzer.RangeVarName(rel)
 	col := cd.Colname
 	base := proto.Clone(cd).(*pg.ColumnDef)
@@ -179,6 +216,7 @@ func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) strin
 	notNull := cd.IsNotNull
 	var unique, primary, generated, identity bool
 	var fks, checks []*pg.Constraint
+	var uniqueCon *pg.Constraint
 	for _, cn := range cd.Constraints {
 		con := cn.GetConstraint()
 		if con == nil {
@@ -190,9 +228,9 @@ func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) strin
 		case pg.ConstrType_CONSTR_NOTNULL:
 			notNull = true
 		case pg.ConstrType_CONSTR_UNIQUE:
-			unique = true
+			unique, uniqueCon = true, con
 		case pg.ConstrType_CONSTR_PRIMARY:
-			primary, notNull = true, true
+			primary, notNull, uniqueCon = true, true, con
 		case pg.ConstrType_CONSTR_FOREIGN:
 			fks = append(fks, con)
 		case pg.ConstrType_CONSTR_CHECK:
@@ -216,7 +254,7 @@ func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) strin
 	}
 	ref := table + "." + col
 	addCol := func(c *pg.ColumnDef) {
-		p.add(deparse(alterNode(rel, &pg.AlterTableCmd{Subtype: pg.AlterTableType_AT_AddColumn,
+		p.add(deparse(rw.alterNode(rel, &pg.AlterTableCmd{Subtype: pg.AlterTableType_AT_AddColumn, MissingOk: ifNotExists,
 			Def: &pg.Node{Node: &pg.Node_ColumnDef{ColumnDef: c}}})))
 	}
 
@@ -230,16 +268,18 @@ func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) strin
 		return "generated column → plain column (manual follow-up)"
 	case identity:
 		addCol(base)
-		seq := constraintName(table, []string{col}, "seq")
+		seq := rw.uniqueName(constraintName(table, []string{col}, "seq"))
+		// nextval() takes a regclass literal: it must carry the same quoting.
+		seqRef := "nextval(" + analyzer.QuoteLiteral(qi(seq)) + ")"
 		p.add(fmt.Sprintf("CREATE SEQUENCE IF NOT EXISTS %s OWNED BY %s.%s", qi(seq), q(table), qi(col)))
-		p.add(fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval('%s')", q(table), qi(col), seq),
+		p.add(fmt.Sprintf(rw.alterPrefix()+"%s ALTER COLUMN %s SET DEFAULT %s", q(table), qi(col), seqRef),
 			"New rows get values from the sequence immediately.")
-		rw.backfill(p, rel, fmt.Sprintf("%s = nextval('%s')", qi(col), seq), fmt.Sprintf("%s IS NULL", qi(col)))
+		rw.backfill(p, rel, fmt.Sprintf("%s = %s", qi(col), seqRef), fmt.Sprintf("%s IS NULL", qi(col)))
 		desc = append(desc, "serial/identity → sequence default + batched backfill")
 		notNull = true
 	case def != nil && !analyzer.DefaultIsMetadataOnly(def, rw.opts.PGVersion):
 		addCol(base)
-		p.add(fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", q(table), qi(col), exprSQL(def)),
+		p.add(fmt.Sprintf(rw.alterPrefix()+"%s ALTER COLUMN %s SET DEFAULT %s", q(table), qi(col), exprSQL(def)),
 			"Default applies to new rows only: metadata change, no rewrite.")
 		rw.backfill(p, rel, fmt.Sprintf("%s = %s", qi(col), exprSQL(def)), fmt.Sprintf("%s IS NULL", qi(col)))
 		desc = append(desc, "volatile DEFAULT → nullable column + SET DEFAULT + batched backfill")
@@ -270,7 +310,11 @@ func (rw *rewriter) addColumn(p *plan, rel *pg.RangeVar, cd *pg.ColumnDef) strin
 		desc = append(desc, "NOT NULL via validated CHECK")
 	}
 	if unique || primary {
-		rw.uniqueViaIndex(p, rel, []string{col}, "", primary)
+		name := ""
+		if uniqueCon != nil {
+			name = uniqueCon.Conname
+		}
+		rw.uniqueViaIndex(p, rel, []string{col}, name, primary, uniqueCon)
 		desc = append(desc, "inline UNIQUE/PK → CREATE UNIQUE INDEX CONCURRENTLY + USING INDEX")
 	}
 	for _, fk := range fks {
@@ -306,27 +350,31 @@ func (rw *rewriter) notValidThenValidate(p *plan, rel *pg.RangeVar, con *pg.Cons
 				}
 			}
 		}
-		con.Conname = constraintName(table, cols, suffix)
+		con.Conname = rw.uniqueName(constraintName(table, cols, suffix))
 	}
 	con.SkipValidation = true
 	con.InitiallyValid = false
-	p.add(deparse(alterNode(rel, addConstraintCmd(con))), "Add the constraint without checking existing rows (brief lock, no scan).")
-	p.add(fmt.Sprintf("ALTER TABLE %s VALIDATE CONSTRAINT %s", q(table), qi(con.Conname)),
+	p.add(deparse(rw.alterNode(rel, addConstraintCmd(con))), "Add the constraint without checking existing rows (brief lock, no scan).")
+	p.add(fmt.Sprintf(rw.alterPrefix()+"%s VALIDATE CONSTRAINT %s", q(table), qi(con.Conname)),
 		"Validate existing rows under SHARE UPDATE EXCLUSIVE: reads and writes continue.")
 }
 
 // notNullSteps enforces NOT NULL using a validated CHECK as proof (PG12+).
 func (rw *rewriter) notNullSteps(p *plan, rel *pg.RangeVar, col string) {
 	table := analyzer.RangeVarName(rel)
-	name := constraintName(table, []string{col}, "not_null")
-	p.add(fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s IS NOT NULL) NOT VALID", q(table), qi(name), qi(col)),
+	if rw.notNullDone[table+"."+col] {
+		return
+	}
+	rw.notNullDone[table+"."+col] = true
+	name := rw.uniqueName(constraintName(table, []string{col}, "not_null"))
+	p.add(fmt.Sprintf(rw.alterPrefix()+"%s ADD CONSTRAINT %s CHECK (%s IS NOT NULL) NOT VALID", q(table), qi(name), qi(col)),
 		"Enforce NOT NULL for new writes immediately, without scanning existing rows.")
-	p.add(fmt.Sprintf("ALTER TABLE %s VALIDATE CONSTRAINT %s", q(table), qi(name)),
+	p.add(fmt.Sprintf(rw.alterPrefix()+"%s VALIDATE CONSTRAINT %s", q(table), qi(name)),
 		"Scan existing rows under SHARE UPDATE EXCLUSIVE (non-blocking).")
 	if rw.opts.PGVersion >= 12 {
-		p.add(fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET NOT NULL", q(table), qi(col)),
+		p.add(fmt.Sprintf(rw.alterPrefix()+"%s ALTER COLUMN %s SET NOT NULL", q(table), qi(col)),
 			"PostgreSQL 12+ uses the validated CHECK as proof: no table scan.")
-		p.add(fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", q(table), qi(name)),
+		p.add(fmt.Sprintf(rw.alterPrefix()+"%s DROP CONSTRAINT %s", q(table), qi(name)),
 			"The CHECK is redundant once the column is NOT NULL.")
 	} else {
 		p.note(fmt.Sprintf("PostgreSQL %d cannot use the CHECK to skip the SET NOT NULL scan; keep the CHECK constraint instead.", rw.opts.PGVersion))
@@ -334,13 +382,15 @@ func (rw *rewriter) notNullSteps(p *plan, rel *pg.RangeVar, col string) {
 }
 
 // uniqueViaIndex builds the index concurrently, then attaches it.
-func (rw *rewriter) uniqueViaIndex(p *plan, rel *pg.RangeVar, cols []string, name string, primary bool) {
+// Options of the original constraint (INCLUDE, NULLS NOT DISTINCT, index
+// tablespace, storage parameters, DEFERRABLE) are carried over.
+func (rw *rewriter) uniqueViaIndex(p *plan, rel *pg.RangeVar, cols []string, name string, primary bool, src *pg.Constraint) {
 	table := analyzer.RangeVarName(rel)
 	if name == "" {
 		if primary {
-			name = constraintName(table, nil, "pkey")
+			name = rw.uniqueName(constraintName(table, nil, "pkey"))
 		} else {
-			name = constraintName(table, cols, "key")
+			name = rw.uniqueName(constraintName(table, cols, "key"))
 		}
 	}
 	params := make([]*pg.Node, len(cols))
@@ -349,8 +399,22 @@ func (rw *rewriter) uniqueViaIndex(p *plan, rel *pg.RangeVar, cols []string, nam
 			Ordering: pg.SortByDir_SORTBY_DEFAULT, NullsOrdering: pg.SortByNulls_SORTBY_NULLS_DEFAULT}}}
 	}
 	idx := &pg.IndexStmt{Idxname: name, Relation: rel, AccessMethod: "btree", IndexParams: params, Unique: true, Concurrent: true}
+	attach := &pg.Constraint{Conname: name, Indexname: name}
+	if src != nil {
+		for _, inc := range src.Including {
+			idx.IndexIncludingParams = append(idx.IndexIncludingParams, &pg.Node{Node: &pg.Node_IndexElem{IndexElem: &pg.IndexElem{
+				Name: inc.GetString_().GetSval(), Ordering: pg.SortByDir_SORTBY_DEFAULT, NullsOrdering: pg.SortByNulls_SORTBY_NULLS_DEFAULT}}})
+		}
+		idx.NullsNotDistinct = src.NullsNotDistinct
+		idx.TableSpace = src.Indexspace
+		idx.Options = src.Options
+		attach.Deferrable, attach.Initdeferred = src.Deferrable, src.Initdeferred
+	}
 	if primary {
 		for _, c := range cols {
+			if rw.notNullDone[table+"."+c] {
+				continue
+			}
 			if t := rw.catalog.Table(table); t == nil || t.Column(c) == nil || !t.Column(c).NotNull {
 				// PRIMARY KEY USING INDEX would scan to set NOT NULL.
 				p.note("Primary key columns must be NOT NULL before attaching the index.")
@@ -364,7 +428,8 @@ func (rw *rewriter) uniqueViaIndex(p *plan, rel *pg.RangeVar, cols []string, nam
 	if primary {
 		contype = pg.ConstrType_CONSTR_PRIMARY
 	}
-	p.add(deparse(alterNode(rel, addConstraintCmd(&pg.Constraint{Contype: contype, Conname: name, Indexname: name}))),
+	attach.Contype = contype
+	p.add(deparse(rw.alterNode(rel, addConstraintCmd(attach))),
 		"Attach the prebuilt index as the constraint: metadata-only.")
 }
 
@@ -400,10 +465,10 @@ func (rw *rewriter) addConstraint(p *plan, rel *pg.RangeVar, con *pg.Constraint)
 		for _, k := range con.Keys {
 			cols = append(cols, k.GetString_().GetSval())
 		}
-		rw.uniqueViaIndex(p, rel, cols, con.Conname, con.Contype == pg.ConstrType_CONSTR_PRIMARY)
+		rw.uniqueViaIndex(p, rel, cols, con.Conname, con.Contype == pg.ConstrType_CONSTR_PRIMARY, con)
 		return "UNIQUE/PRIMARY KEY → CREATE UNIQUE INDEX CONCURRENTLY + ADD CONSTRAINT USING INDEX"
 	}
-	p.add(deparse(alterNode(rel, addConstraintCmd(con))), "MANUAL REVIEW: exclusion constraints cannot be built online.")
+	p.add(deparse(rw.alterNode(rel, addConstraintCmd(con))), "MANUAL REVIEW: exclusion constraints cannot be built online.")
 	p.unresolved = append(p.unresolved, "exclusion constraint on "+table+" cannot be added without blocking")
 	return "left unchanged (exclusion constraint)"
 }
@@ -435,12 +500,12 @@ func (rw *rewriter) alterType(p *plan, rel *pg.RangeVar, cmd *pg.AlterTableCmd) 
 		}
 		return true
 	})
-	fn := constraintName(table, []string{col}, "mg_sync")
+	fn := rw.uniqueName(constraintName(table, []string{col}, "mg_sync"))
 	newColDef := &pg.ColumnDef{Colname: newCol, TypeName: proto.Clone(cd.TypeName).(*pg.TypeName), IsLocal: true}
 
 	p.note(fmt.Sprintf("EXPAND: change %s.%s to %s without rewriting the table.", table, col, newType),
 		"1) add a shadow column  2) keep it in sync with a trigger  3) backfill in batches.")
-	p.add(deparse(alterNode(rel, &pg.AlterTableCmd{Subtype: pg.AlterTableType_AT_AddColumn,
+	p.add(deparse(rw.alterNode(rel, &pg.AlterTableCmd{Subtype: pg.AlterTableType_AT_AddColumn,
 		Def: &pg.Node{Node: &pg.Node_ColumnDef{ColumnDef: newColDef}}})))
 	p.add(fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $mg$
 BEGIN
@@ -545,6 +610,15 @@ func (rw *rewriter) batchedDML(p *plan, raw analyzer.RawStatement, table string,
 		p.unresolved = append(p.unresolved, fmt.Sprintf("line %d: cannot batch %s automatically (no integer primary key)", raw.Line, truncate(raw.SQL, 50)))
 		return "left unchanged (no integer primary key)"
 	}
+	if u := raw.Node.GetUpdateStmt(); u != nil {
+		for _, tgt := range u.TargetList {
+			if rt := tgt.GetResTarget(); rt != nil && rt.Name == pk {
+				p.add(raw.SQL, "MANUAL REVIEW: the UPDATE changes the batching key "+pk+"; rows could move between batches.")
+				p.unresolved = append(p.unresolved, fmt.Sprintf("line %d: UPDATE modifies primary key %s; batch it manually", raw.Line, pk))
+				return "left unchanged (updates the primary key)"
+			}
+		}
+	}
 	qual := rel.Relname
 	if rel.Alias != nil && rel.Alias.Aliasname != "" {
 		qual = rel.Alias.Aliasname
@@ -583,6 +657,12 @@ func (rw *rewriter) truncate(p *plan, raw analyzer.RawStatement) string {
 		p.unresolved = append(p.unresolved, fmt.Sprintf("line %d: TRUNCATE CASCADE needs a manual plan", raw.Line))
 		return "left unchanged (CASCADE)"
 	}
+	if len(ts.Relations) > 1 {
+		p.add(raw.SQL, "MANUAL REVIEW: TRUNCATE of several tables cannot be replaced by per-table DELETEs",
+			"(foreign keys between them would fail, and DELETE fires triggers / ON DELETE actions).")
+		p.unresolved = append(p.unresolved, fmt.Sprintf("line %d: multi-table TRUNCATE needs a manual plan", raw.Line))
+		return "left unchanged (multi-table TRUNCATE)"
+	}
 	for _, r := range ts.Relations {
 		rv := r.GetRangeVar()
 		table := analyzer.RangeVarName(rv)
@@ -592,7 +672,8 @@ func (rw *rewriter) truncate(p *plan, raw analyzer.RawStatement) string {
 			p.unresolved = append(p.unresolved, "TRUNCATE "+table+" needs a manual plan (no integer primary key)")
 			continue
 		}
-		comments := []string{"TRUNCATE replaced by a batched DELETE: same end state without an ACCESS EXCLUSIVE lock."}
+		comments := []string{"TRUNCATE replaced by a batched DELETE: same end state without an ACCESS EXCLUSIVE lock.",
+			"NOTE: unlike TRUNCATE, DELETE fires row triggers and ON DELETE actions of referencing foreign keys."}
 		if assumed {
 			comments = append(comments, "ASSUMPTION: "+table+" has an integer primary key named \"id\" (pass --schema to detect it).")
 		}

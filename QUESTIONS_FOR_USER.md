@@ -108,3 +108,20 @@ ones marked **(decide)** are worth a look before this ships.
     installation token) is not implemented.
 27. Parse errors set the commit status to `error` (not `failure`) and are listed in the
     comment. Draft PRs are analysed too.
+28. `--schema-path` is read at the PR's **base** commit (the database before the PR), so a
+    PR that also edits the schema file is analysed against the old schema. If your schema
+    file is a generated dump that PRs are expected to update, this is the intended trade-off.
+29. The report comment is only edited if the token owner wrote it (`GET /user`); with
+    GitHub App installation tokens (no `/user`), comments authored by a Bot are used.
+
+## Independent review
+
+An independent correctness review (run after the milestones) found 12 real bugs: wrong
+identifier quoting, constraint-name collisions, quoted-sequence `nextval`, multi-table
+TRUNCATE, `SET LOCAL` in autocommit, REINDEX syntax before PG14, lost UNIQUE options,
+`IF EXISTS` dropped, case-folded table names, `CREATE TABLE IF NOT EXISTS` on existing
+tables, NOT NULL proofs keyed by constraint name only, array type changes, and webhook
+comment hijacking. All are fixed with regression tests (several execute on PostgreSQL).
+Not changed, by design: rewrites are not fully idempotent (e.g. `ADD CONSTRAINT` has no
+`IF NOT EXISTS` in PostgreSQL); the header now says to resume from the failing step
+rather than claiming idempotence.

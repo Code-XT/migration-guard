@@ -117,6 +117,12 @@ type pullRequestEvent struct {
 	Action      string `json:"action"`
 	Number      int    `json:"number"`
 	PullRequest struct {
+		Base struct {
+			SHA  string `json:"sha"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"base"`
 		Head struct {
 			SHA  string `json:"sha"`
 			Repo struct {
@@ -237,9 +243,15 @@ func (s *Server) process(ctx context.Context, ev pullRequestEvent, log *slog.Log
 	if err != nil {
 		return nil, err
 	}
+	// The schema describes the database BEFORE this PR's migrations, and must
+	// not be editable by the PR under review: read it at the base commit.
 	var catalog *analyzer.Catalog
-	if s.cfg.SchemaPath != "" {
-		if src, err := gh.FileContent(ctx, headRepo, s.cfg.SchemaPath, sha); err == nil {
+	if s.cfg.SchemaPath != "" && ev.PullRequest.Base.SHA != "" {
+		baseRepo := ev.PullRequest.Base.Repo.FullName
+		if baseRepo == "" {
+			baseRepo = repo
+		}
+		if src, err := gh.FileContent(ctx, baseRepo, s.cfg.SchemaPath, ev.PullRequest.Base.SHA); err == nil {
 			catalog, _ = analyzer.CatalogFromSQL(src)
 		} else {
 			log.Warn("could not load schema", "path", s.cfg.SchemaPath, "err", err)
@@ -296,11 +308,12 @@ func (s *Server) process(ctx context.Context, ev pullRequestEvent, log *slog.Log
 			body += "- `" + strings.ReplaceAll(e, "`", "'") + "`\n"
 		}
 	}
-	if err := gh.UpsertComment(ctx, repo, ev.Number, report.CommentMarker, body); err != nil {
-		return res, err
-	}
+	// The status is the gate: set it first so a comment failure cannot
+	// leave the PR without a check result.
 	desc := fmt.Sprintf("%d critical, %d warning in %d migration file(s)", crit, warn, len(res.Files))
-	if err := gh.SetStatus(ctx, repo, sha, state, desc, s.cfg.StatusContext); err != nil {
+	statusErr := gh.SetStatus(ctx, repo, sha, state, desc, s.cfg.StatusContext)
+	commentErr := gh.UpsertComment(ctx, repo, ev.Number, report.CommentMarker, body)
+	if err := errors.Join(statusErr, commentErr); err != nil {
 		return res, err
 	}
 	log.Info("analysed pull request", "files", len(res.Files), "severity", worst.String(), "state", state)

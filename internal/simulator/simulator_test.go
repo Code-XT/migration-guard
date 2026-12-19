@@ -264,3 +264,24 @@ func TestLockRetryDefaults(t *testing.T) {
 		t.Errorf("NoLockRetry should keep 0 retries, got %d", c.LockRetries)
 	}
 }
+
+func TestDockerRunFailureRemovesContainer(t *testing.T) {
+	var calls []string
+	fake := func(ctx context.Context, name string, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "version":
+			return "27.0.0", nil
+		case "run":
+			return "", errors.New("port is already allocated")
+		}
+		return "", nil
+	}
+	if _, err := StartContainer(context.Background(), fake, "docker", "postgres:16-alpine", func(string, ...any) {}); err == nil {
+		t.Fatal("expected error")
+	}
+	last := calls[len(calls)-1]
+	if !strings.HasPrefix(last, "rm -f -v migration-guard-") {
+		t.Fatalf("container not cleaned up by name: %v", calls)
+	}
+}

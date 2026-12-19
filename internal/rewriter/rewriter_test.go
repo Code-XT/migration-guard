@@ -272,3 +272,99 @@ func TestRewrittenExamplesExecute(t *testing.T) {
 		})
 	}
 }
+
+// Regression tests from the independent review.
+
+func TestReviewRegressions(t *testing.T) {
+	cat, _ := analyzer.CatalogFromSQL(schema + `
+CREATE TABLE "Users" (id bigserial PRIMARY KEY, "left" int, a int);`)
+	rw := func(sql string, pgv int) *Result {
+		t.Helper()
+		res, err := Rewrite(context.Background(), "m.sql", sql, Options{Catalog: cat, PGVersion: pgv})
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return res
+	}
+	cases := []struct {
+		name, sql string
+		pgv       int
+		want      []string
+		not       []string
+		manual    bool
+	}{
+		{name: "reserved column", sql: `ALTER TABLE "Users" ALTER COLUMN "left" SET NOT NULL;`,
+			want: []string{`CHECK ("left" IS NOT NULL)`, `"Users_left_not_null"`}},
+		{name: "check name collision", sql: `ALTER TABLE users ADD CHECK (length(email) > 0), ADD CHECK (length(email) < 100);`,
+			want: []string{"users_email_check ", "users_email_check1"}},
+		{name: "name taken by migration", sql: "ALTER TABLE users ADD CONSTRAINT users_full_name_not_null CHECK (true) NOT VALID;\nALTER TABLE users ALTER COLUMN full_name SET NOT NULL;",
+			want: []string{"users_full_name_not_null1"}},
+		{name: "quoted sequence", sql: `ALTER TABLE "Users" ADD COLUMN n bigserial;`,
+			want: []string{`CREATE SEQUENCE IF NOT EXISTS "Users_n_seq"`, `nextval('"Users_n_seq"')`}},
+		{name: "multi truncate", sql: "TRUNCATE orders, users;", manual: true},
+		{name: "set local promoted", sql: "BEGIN;\nSET LOCAL lock_timeout = '2s';\nCREATE INDEX i ON orders (amount);\nCOMMIT;",
+			want: []string{"SET lock_timeout = '2s'"}, not: []string{"\nSET LOCAL", "'500ms'"}},
+		{name: "refresh no data", sql: "REFRESH MATERIALIZED VIEW mv WITH NO DATA;", manual: true},
+		{name: "unique options", sql: "ALTER TABLE users ADD CONSTRAINT u UNIQUE NULLS NOT DISTINCT (email) INCLUDE (full_name) DEFERRABLE INITIALLY DEFERRED;",
+			want: []string{"NULLS NOT DISTINCT", "INCLUDE (full_name)", "DEFERRABLE INITIALLY DEFERRED"}},
+		{name: "reindex pg13", sql: "REINDEX TABLE orders;", pgv: 13, want: []string{"REINDEX TABLE CONCURRENTLY orders"}},
+		{name: "reindex pg16", sql: "REINDEX (VERBOSE) TABLE orders;", want: []string{"REINDEX (VERBOSE, CONCURRENTLY) TABLE orders"}},
+		{name: "reindex pg11", sql: "REINDEX TABLE orders;", pgv: 11, manual: true},
+		{name: "if exists kept", sql: "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS token uuid DEFAULT gen_random_uuid();",
+			want: []string{"ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS token uuid", "ALTER TABLE IF EXISTS users ALTER COLUMN token SET DEFAULT"}},
+		{name: "serial pk once on pg11", sql: "ALTER TABLE orders ADD COLUMN n bigserial PRIMARY KEY;", pgv: 11},
+		{name: "update of key", sql: "UPDATE orders SET id = id + 1000000;", manual: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := rw(tc.sql, tc.pgv)
+			for _, w := range tc.want {
+				if !strings.Contains(res.SQL, w) {
+					t.Errorf("missing %q:\n%s", w, res.SQL)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(res.SQL, n) {
+					t.Errorf("must not contain %q:\n%s", n, res.SQL)
+				}
+			}
+			if tc.manual != (len(res.Unresolved) > 0) {
+				t.Errorf("manual=%v, unresolved=%v\n%s", tc.manual, res.Unresolved, res.SQL)
+			}
+			if strings.Count(res.SQL, "ADD CONSTRAINT orders_n_not_null ") > 1 {
+				t.Errorf("NOT NULL steps emitted twice:\n%s", res.SQL)
+			}
+		})
+	}
+}
+
+// TestRegressionSQLExecutes runs rewrites that used to fail on PostgreSQL.
+func TestRegressionSQLExecutes(t *testing.T) {
+	dsn := os.Getenv("MG_TEST_DSN")
+	if dsn == "" || testing.Short() {
+		t.Skip("set MG_TEST_DSN")
+	}
+	base := `CREATE TABLE "Users" (id bigserial PRIMARY KEY, "left" int, email text);`
+	cat, _ := analyzer.CatalogFromSQL(base)
+	for _, sql := range []string{
+		`ALTER TABLE "Users" ALTER COLUMN "left" SET NOT NULL;`,
+		`ALTER TABLE "Users" ADD CHECK (length(email) > 0), ADD CHECK (length(email) < 100);`,
+		`ALTER TABLE "Users" ADD COLUMN n bigserial;`,
+		`ALTER TABLE "Users" ADD COLUMN k bigint UNIQUE;`,
+	} {
+		res, err := Rewrite(context.Background(), "m.sql", sql, Options{Catalog: cat})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sim, err := simulator.Run(context.Background(), simulator.Config{
+			DSN: dsn, SchemaSQL: base, MigrationSQL: res.SQL, MigrationFile: "m.sql",
+			Rows: 2000, Workers: 2, Warmup: 100 * time.Millisecond, Cooldown: 100 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sim.MigrationError != "" {
+			t.Errorf("%s\nrewrite failed on PostgreSQL: %s\n%s", sql, sim.MigrationError, res.SQL)
+		}
+	}
+}

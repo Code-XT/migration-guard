@@ -76,6 +76,11 @@ func StartContainer(ctx context.Context, run CommandRunner, dockerBin, image str
 		"-c", "max_connections=300",
 	)
 	if err != nil {
+		// The daemon may have created the container before failing (e.g. port
+		// binding errors): remove it by its known name so nothing leaks.
+		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = run(cctx, dockerBin, "rm", "-f", "-v", name)
 		return nil, err
 	}
 	c := &Container{ID: firstLine(id), Image: image, run: run, docker: dockerBin}

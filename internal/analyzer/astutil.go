@@ -171,20 +171,28 @@ func DeparseNode(n *pg.Node) (string, error) {
 	return pg.Deparse(&pg.ParseResult{Stmts: []*pg.RawStmt{{Stmt: n}}})
 }
 
-// QuoteIdent quotes an identifier if needed.
+// QuoteIdent quotes an identifier if needed: when it is not a plain
+// lower-case identifier, or when PostgreSQL's own scanner classifies it as a
+// keyword that cannot be used as a bare column name (reserved, column-name or
+// type/function-name keywords such as "left", "user" or "binary").
 func QuoteIdent(s string) string {
 	if s == "" {
 		return `""`
 	}
 	needs := false
 	for i, r := range s {
-		if !(r == '_' || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')) {
+		if !(r == '_' || (r >= 'a' && r <= 'z') || (i > 0 && (r >= '0' && r <= '9' || r == '$'))) {
 			needs = true
 			break
 		}
 	}
-	if !needs && reservedWords[s] {
-		needs = true
+	if !needs {
+		if res, err := pg.Scan(s); err == nil && len(res.Tokens) == 1 {
+			switch res.Tokens[0].KeywordKind {
+			case pg.KeywordKind_RESERVED_KEYWORD, pg.KeywordKind_COL_NAME_KEYWORD, pg.KeywordKind_TYPE_FUNC_NAME_KEYWORD:
+				needs = true
+			}
+		}
 	}
 	if !needs {
 		return s
@@ -201,20 +209,8 @@ func QuoteQualified(name string) string {
 	return strings.Join(parts, ".")
 }
 
-var reservedWords = map[string]bool{
-	"all": true, "analyse": true, "analyze": true, "and": true, "any": true, "array": true, "as": true,
-	"asc": true, "asymmetric": true, "both": true, "case": true, "cast": true, "check": true, "collate": true,
-	"column": true, "constraint": true, "create": true, "current_date": true, "current_role": true,
-	"current_time": true, "current_timestamp": true, "current_user": true, "default": true, "deferrable": true,
-	"desc": true, "distinct": true, "do": true, "else": true, "end": true, "except": true, "false": true,
-	"fetch": true, "for": true, "foreign": true, "from": true, "grant": true, "group": true, "having": true,
-	"in": true, "initially": true, "intersect": true, "into": true, "lateral": true, "leading": true,
-	"limit": true, "localtime": true, "localtimestamp": true, "not": true, "null": true, "offset": true,
-	"on": true, "only": true, "or": true, "order": true, "placing": true, "primary": true, "references": true,
-	"returning": true, "select": true, "session_user": true, "some": true, "symmetric": true, "table": true,
-	"then": true, "to": true, "trailing": true, "true": true, "union": true, "unique": true, "user": true,
-	"using": true, "variadic": true, "when": true, "where": true, "window": true, "with": true,
-}
+// QuoteLiteral renders a SQL string literal.
+func QuoteLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // skipLeadingTrivia returns the offset of the first byte in s that is not
 // whitespace or part of a SQL comment.
