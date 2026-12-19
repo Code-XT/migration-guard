@@ -251,7 +251,7 @@ func (st *state) analyzeStatement(raw RawStatement) StatementReport {
 			Rule: "missing-lock-timeout", Severity: SeverityWarning, LockMode: c.lock, Impact: ImpactMetadata,
 			Message: "Takes " + c.lock.Article() + " " + c.lock.String() + " lock without a lock_timeout. If it waits behind a long-running query, " +
 				"every query queued behind it is blocked too (lock queue pile-up).",
-			Suggestion: "Start the migration with SET lock_timeout = '5s'; and retry on timeout.",
+			Suggestion: "Start the migration with a short SET lock_timeout (e.g. '500ms'): it caps how long traffic can queue behind the lock request. Retry on timeout.",
 		})
 	}
 	if st.inTx && n.GetTransactionStmt() == nil {

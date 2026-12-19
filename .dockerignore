@@ -1,0 +1,7 @@
+.git
+.github
+/migration-guard
+/bin
+/dist
+*.test
+*.out
