@@ -115,7 +115,7 @@ migration-guard fix: CRITICAL → SAFE 🟢
 
 The rewrite runs in autocommit (explicit `BEGIN/COMMIT` is removed — `CONCURRENTLY` and committing `DO` loops require it, and short transactions keep each lock brief) and starts with `SET lock_timeout = '500ms'`. Anything without a safe mechanical rewrite (e.g. `NOT NULL` without a default, generated columns, `CLUSTER`) is marked `-- MANUAL REVIEW` and listed, never silently "fixed".
 
-**Optional LLM fallback.** With `--llm` and `LLM_API_KEY` (`LLM_PROVIDER=anthropic|openai`, `LLM_MODEL`, `LLM_BASE_URL`), statements the rules leave unresolved are sent to the model. Its answer is parsed and analysed; anything with a CRITICAL finding is rejected. The tool works 100 % offline without it.
+**Optional LLM fallback.** With `--llm` and `LLM_API_KEY` (`LLM_PROVIDER=anthropic|openai`, `LLM_MODEL`, `LLM_BASE_URL`), statements the rules leave unresolved are sent to the model. Its answer is treated as untrusted: it is parsed and analysed, and rejected if it has a CRITICAL finding, touches a table the original statement did not, or uses anything beyond index/ALTER TABLE/UPDATE/DELETE/VACUUM/REINDEX/timeout settings (no GRANTs, roles, owners, RLS or trigger toggles, functions or DO blocks). The tool works 100 % offline without it.
 
 ### `serve` — GitHub webhook
 

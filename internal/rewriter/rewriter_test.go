@@ -395,3 +395,29 @@ func TestDollarQuoteInjection(t *testing.T) {
 		}
 	}
 }
+
+// LLM output that goes beyond rewriting the statement is rejected even when
+// it takes no dangerous lock (prompt injection via the migration's comments).
+func TestLLMScopeRestricted(t *testing.T) {
+	cat, _ := analyzer.CatalogFromSQL(schema)
+	for _, out := range []string{
+		"GRANT ALL ON users TO PUBLIC;\nUPDATE tags SET color = 'red' WHERE name IN (SELECT name FROM tags LIMIT 1000);",
+		"CREATE FUNCTION f() RETURNS void SECURITY DEFINER LANGUAGE sql AS 'SELECT 1';",
+		"DO $$ BEGIN EXECUTE 'DROP TABLE users'; END $$;",
+		"SET ROLE postgres;",
+		"ALTER TABLE tags DISABLE ROW LEVEL SECURITY;",
+		"ALTER TABLE tags OWNER TO mallory;",
+		"UPDATE users SET email = NULL WHERE id = 1;", // a table the statement does not touch
+		"DROP TABLE tags;",
+	} {
+		res, _ := Rewrite(context.Background(), "m.sql", "UPDATE tags SET color = 'red';", Options{Catalog: cat, LLM: &fakeLLM{out: out}})
+		if res.Changes[0].Source == "llm" {
+			t.Errorf("accepted out-of-scope LLM output:\n%s", out)
+		}
+	}
+	ok := "SET lock_timeout = '1s';\nUPDATE tags SET color = 'red' WHERE name IN (SELECT name FROM tags WHERE color IS DISTINCT FROM 'red' LIMIT 1000);"
+	res, _ := Rewrite(context.Background(), "m.sql", "UPDATE tags SET color = 'red';", Options{Catalog: cat, LLM: &fakeLLM{out: ok}})
+	if res.Changes[0].Source != "llm" {
+		t.Errorf("in-scope LLM output rejected:\n%s", res.SQL)
+	}
+}
