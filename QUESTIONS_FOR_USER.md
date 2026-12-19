@@ -5,15 +5,12 @@ ones marked **(decide)** are worth a look before this ships.
 
 ## Environment / repository
 
-1. **Git identity (decide).** The repository had no git author configured, so I set a
-   *repo-local* identity (`user.name = jhra`, `user.email` = your account email) to make
-   the milestone commits. Nothing global was changed. Amend with
-   `git config user.name "..."` and `git rebase -r --root --exec 'git commit --amend --no-edit --reset-author'` if you want different authorship.
+1. **Git identity — resolved.** All commits are authored by `CodeX <rahuljhabokaro123@gmail.com>`
+   (set repo-locally; the earlier commits were re-authored before anything was pushed).
 2. **Module path (decide).** `github.com/migration-guard/migration-guard` is a placeholder.
    Rename with `go mod edit -module <path>` plus a search/replace of the import prefix
    (also in the Dockerfile/Makefile `-X` ldflags).
-3. **Branch.** Work is committed on `master` (the branch that existed). Your git status
-   mentions `main` as the PR base; nothing was pushed.
+3. **Branch — resolved.** Work is on `main` (renamed from `master`). Nothing was pushed.
 4. **No Docker / PostgreSQL on this machine.** The Docker orchestration is exercised by
    unit tests with a fake `docker` CLI, but was **not** run against a real Docker daemon.
    All database behaviour (simulator, rewritten SQL, CLI simulate) was verified against a
@@ -54,7 +51,7 @@ ones marked **(decide)** are worth a look before this ships.
 
 ## Rewriter
 
-13. **Default `lock_timeout` is 500ms (decide).** Running the fixed example under a 2 s
+13. **Default `lock_timeout` is 500ms — confirmed.** Running the fixed example under a 2 s
     blocking transaction showed traffic stalls are capped by `lock_timeout`; a 5 s default
     still produced a 2 s pile-up. 500ms keeps stalls below a typical 1 s user-visible
     threshold, at the cost of more retries on busy tables. Override with `--lock-timeout`.
