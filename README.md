@@ -1,5 +1,7 @@
 # MigrationGuard
 
+[![CI](https://github.com/Code-XT/migration-guard/actions/workflows/migration-guard.yml/badge.svg?branch=main&event=push)](https://github.com/Code-XT/migration-guard/actions/workflows/migration-guard.yml?query=branch%3Amain+event%3Apush)
+
 **Catch PostgreSQL migrations that would take your production database down — before they merge.**
 
 MigrationGuard is a single Go binary that:
